@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Invariant subplan reuse evidence — 7 October 2026
 
 > Historical evidence: measurements and APIs below describe the recorded revision. They are not performance claims for the current build/verify API. Further comparisons are deferred to task 25. See [current operations](compiler-tooling.md#build-and-verify).

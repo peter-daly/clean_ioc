@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Sequential runtime-build optimization evidence
 
 > Historical evidence: measurements and APIs below describe the recorded revision. They are not performance claims for the current build/verify API. Further comparisons are deferred to task 25. See [current operations](compiler-tooling.md#build-and-verify).
@@ -251,7 +256,7 @@ available because Bark's lock-validation rules use them even with diagnostics of
 5. [Deferred advisories](deferred-advisories-evidence.md)
 6. [Failure aggregation](failure-aggregation-evidence.md)
 7. [Empty dependency signature validation](empty-dependency-validation-evidence.md)
-8. [Actual host build options](/Users/peter.daly/WS/bark/bark-core/docs/evidence/host-build-options/README.md)
+8. [Actual host build options](#step-8-actual-host-adoption)
 9. [Frozen draft-table capacity](frozen-draft-capacity-evidence.md)
 
 ## Final verification

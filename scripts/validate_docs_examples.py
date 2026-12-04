@@ -56,23 +56,46 @@ def validate_failed_builder_requires_fresh_composition() -> None:
             self.missing = missing
 
     builder = ContainerBuilder()
-    builder.register(Service)
+    boundary = builder.create_boundary("example", exposes=[Expose(Service)])
+    boundary.register(Service)
     try:
         builder.build()
     except ContainerBuildError:
-        try:
-            builder.register(Missing)
-        except BuilderAlreadyBuiltError:
-            pass
-        else:
-            raise AssertionError("failed builder remained mutable")
+        for handle in (builder, boundary):
+            try:
+                handle.register(Missing)
+            except BuilderAlreadyBuiltError:
+                pass
+            else:
+                raise AssertionError("failed builder remained mutable")
         builder = ContainerBuilder()
-        builder.register(Service)
-        builder.register(Missing)
+        boundary = builder.create_boundary("example", exposes=[Expose(Service)])
+        boundary.register(Service)
+        boundary.register(Missing)
     else:
         raise AssertionError("missing dependency did not fail build")
 
     assert isinstance(builder.build().resolve(Service).missing, Missing)  # noqa: S101
+
+
+def validate_lifespan_verification() -> None:
+    class Logger:
+        pass
+
+    class Service:
+        def __init__(self, logger: Logger):
+            self.logger = logger
+
+    def compose() -> ContainerBuilder:
+        builder = ContainerBuilder()
+        builder.register(Logger, lifespan="scoped")
+        builder.register(Service, lifespan="singleton")
+        return builder
+
+    with compose().build():
+        pass
+    with compose().verify() as report:
+        assert any(issue.code == "captive-dependency" for issue in report.errors)  # noqa: S101
 
 
 def validate_components_and_filters() -> None:
@@ -515,8 +538,8 @@ def validate_registration_template_guide() -> None:
         exec(compile(snippet, f"{guide} example {index}", "exec"), {"__name__": "__main__"})  # noqa: S102
 
 
-def validate_policy_guide() -> None:
-    guide = Path(__file__).resolve().parents[1] / "docs" / "policies.md"
+def validate_first_example(filename: str) -> None:
+    guide = Path(__file__).resolve().parents[1] / "docs" / filename
     snippets = re.findall(r"```python\n(.*?)\n```", guide.read_text(), flags=re.DOTALL)
     assert snippets  # noqa: S101
     exec(compile(snippets[0], f"{guide} example 1", "exec"), {"__name__": "__main__"})  # noqa: S102
@@ -589,6 +612,7 @@ def validate_slots_guide() -> None:
 def main() -> None:
     validate_build_and_resolution()
     validate_failed_builder_requires_fresh_composition()
+    validate_lifespan_verification()
     validate_components_and_filters()
     validate_lifespans_slots_and_overlays()
     validate_slots_guide()
@@ -604,7 +628,8 @@ def main() -> None:
     validate_registration_patterns()
     validate_decorator_template_guide()
     validate_registration_template_guide()
-    validate_policy_guide()
+    validate_first_example("policies.md")
+    validate_first_example("pre-configurations.md")
     validate_factory_return_annotation_guide()
     validate_sarif_guide()
     validate_graph_change_policy_guide()
