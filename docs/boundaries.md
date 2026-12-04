@@ -101,12 +101,12 @@ boundary. `ComponentBuilder` includes `create_boundary()` so boundary-owning bun
 Nested boundaries are not supported: calling `create_boundary()` on a boundary handle raises `ValueError`.
 
 Registrations, decorators, pre-configurations, discovery rules, and validation rules are snapshotted during parent
-compilation. A successful parent build freezes every owned boundary handle, including handles retained by bundles.
-Further mutations raise `BuilderAlreadyBuiltError`. A boundary has no separate `build()` or resolution API, and runtime
-containers and scopes remain immutable.
+compilation. Each admitted `build()` or `verify()` attempt consumes the parent builder and every owned boundary
+handle, including handles retained by bundles. Further mutations raise `BuilderAlreadyBuiltError`, even if compilation
+failed. To retry, correct the composition and create a fresh parent builder and boundaries.
+A boundary has no separate `build()` or resolution API, and runtime containers and scopes remain immutable.
 
-A failed build leaves both parent and boundary composition editable. Register missing dependencies, patch components,
-or replace visibility declarations and retry the parent build. The `uses` and `exposes` properties accept iterables and
+Before compilation, you can change visibility declarations. The `uses` and `exposes` properties accept iterables and
 store tuples; for example, `payments.exposes = (*payments.exposes, Expose(StripeSdk))` explicitly changes the public
 contract. Names are fixed when a boundary is created, and duplicate names never reopen an existing boundary.
 

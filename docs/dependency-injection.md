@@ -30,8 +30,12 @@ container = builder.build()
 container.resolve(UserService).run()
 ```
 
-During `build()`, the `logger` parameter becomes a dependency edge from `UserService` to `Logger`. Missing, ambiguous,
-circular, and invalid lifespan paths are reported before either constructor runs.
+During `build()`, the `logger` parameter becomes a dependency edge from `UserService` to `Logger`. A missing
+required dependency or a cycle raises `ContainerBuildError` before either constructor runs. When several registrations
+match, the compiler applies the [dependency selection rules](advanced/filtering.md#dependency-selection).
+
+To catch invalid lifespans, such as a singleton retaining a scoped logger, call
+[`verify()`](validation.md) on a fresh builder and check the report with `assert_valid()`.
 
 ## Alternate test composition
 

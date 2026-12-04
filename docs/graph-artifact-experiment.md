@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Local compiled graph artifact experiment
 
 **Status: parked unsupported experiment; may be dropped.**

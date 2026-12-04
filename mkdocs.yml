@@ -10,17 +10,6 @@ nav:
   - What’s new in 2.0: whats-new.md
   - Design rationale: why-clean-ioc.md
   - Build & Components: validation.md
-  - Compilation Process: compilation-process.md
-  - Custom Graph Validation: custom-validation.md
-  - Policy Helpers: policies.md
-  - Compiler Tooling: compiler-tooling.md
-  - Compilation Budgets: compilation-budgets.md
-  - Compiler Memory Evidence: compiler-memory-evidence.md
-  - Graph-change Policies: graph-change-policies.md
-  - Build-variant Matrices: build-matrices.md
-  - Source-linked CI Reporting: sarif.md
-  - Runtime Profiling: runtime-profiling.md
-  - Warm-up Plans: warmup-plans.md
   - Registration: simple-uses.md
   - Factories: factories.md
   - Lifespans: lifespans.md
@@ -45,11 +34,39 @@ nav:
   - Examples:
     - Minimal ASGI health server: examples/asgi-health-checks.md
     - FastAPI Clean Architecture: examples/clean-architecture.md
+  - Compilation and tooling:
+      - Compilation Process: compilation-process.md
+      - Custom Graph Validation: custom-validation.md
+      - Policy Helpers: policies.md
+      - Compiler Tooling: compiler-tooling.md
+      - Compilation Budgets: compilation-budgets.md
+      - Graph-change Policies: graph-change-policies.md
+      - Build-variant Matrices: build-matrices.md
+      - Source-linked CI Reporting: sarif.md
+      - Runtime Profiling: runtime-profiling.md
+      - Warm-up Plans: warmup-plans.md
   - Benchmarks: benchmarks.md
   - Concepts:
     - Inversion of Control: inversion-of-control.md
     - Dependency Injection: dependency-injection.md
     - Dependency boundaries: solid.md
+  - Historical evidence:
+      - Compact immutable runtimes: compact-runtime-evidence.md
+      - Combined compiler follow-up evidence: compiler-combined-evidence.md
+      - Compiler memory evidence: compiler-memory-evidence.md
+      - Declared provider root preparation evidence: declared-provider-roots-evidence.md
+      - Minimal entrypoint histories and deferred reachability advisories: deferred-advisories-evidence.md
+      - Diagnostic name reuse evidence: diagnostic-names-evidence.md
+      - Early rejection record allocation evidence: early-rejection-records-evidence.md
+      - Empty dependency-name validation evidence: empty-dependency-validation-evidence.md
+      - Optional diagnostic root retries after compilation failure: failure-aggregation-evidence.md
+      - Frozen draft-table capacity evidence: frozen-draft-capacity-evidence.md
+      - Invariant subplan reuse evidence: invariant-subplan-evidence.md
+      - Optional compiler diagnostics evidence: optional-diagnostics-evidence.md
+      - Sequential runtime-build optimization evidence: runtime-build-series-evidence.md
+      - Selected registration catalogue evidence: selected-registration-catalogue-evidence.md
+      - Local compiled graph artifact experiment: graph-artifact-experiment.md
+      - Large graph memory fixture with templates and providers: graph-memory-fixture.md
 
 theme:
   name: material
@@ -77,6 +94,7 @@ theme:
         icon: material/brightness-4
         name: Switch to light mode
 plugins:
+  - search
   - autorefs
   - glightbox
   - mkdocstrings:

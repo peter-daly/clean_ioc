@@ -1,3 +1,8 @@
+---
+search:
+  exclude: true
+---
+
 # Large graph memory fixture with templates and providers
 
 This fixture extends the local memory investigation beyond the constructor-only

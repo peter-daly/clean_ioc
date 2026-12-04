@@ -8,15 +8,22 @@ import logging
 from clean_ioc import ContainerBuilder
 
 
+class Client:
+    pass
+
+
 def configure_logging(logger: logging.Logger):
     logger.setLevel(logging.INFO)
 
 
 builder = ContainerBuilder()
-builder.register(logging.Logger, factory=logging.getLogger, lifespan="singleton")
+logger = logging.getLogger("example.client")
+builder.register(logging.Logger, instance=logger)
 builder.register(Client)
 configuration_id = builder.pre_configure(Client, configure_logging)
-container = builder.build()
+with builder.build() as container:
+    container.resolve(Client)
+    assert logger.level == logging.INFO
 ```
 
 `pre_configure()` returns a stable definition ID. That ID also appears on the initializer's `Component` in graph and manifest tooling.
