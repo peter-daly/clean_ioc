@@ -2,6 +2,22 @@ Unreleased
 ----------
 
 
+2.0.0
+-----
+
+    Clean IoC 2 requires Python 3.11 or newer and replaces the 1.x container API.
+    Register services on ContainerBuilder and call build() to compile an
+    immutable runtime. Use verify() on a fresh builder for policy checks,
+    graph inspection and diagnostics.
+
+    Declare startup and scoped inputs with declare_slot(). Use managed
+    providers for resource acquisition and explicit scopes for cleanup.
+    Feature boundaries, graph comparisons and build matrices support CI checks.
+
+    See V1_TO_V2_UPGRADE.md before upgrading. Applications that still use the
+    1.x API should pin clean_ioc<2. Runtime behaviour is unchanged from rc8.
+
+
 2.0.0rc8
 --------
 

@@ -2,9 +2,9 @@
 
 This is an agent-oriented playbook for migrating applications, integrations, bundles, and tests from Clean IoC 1.x to 2.0. Version 2 separates composition, execution and analysis: compose with a builder, call `build()` for the immutable production runtime, or call `verify()` on a fresh builder for complete diagnostics and custom validation. A successful build is not a policy-validation result.
 
-This guide has been checked against Clean IoC 1.24.0 on `main` and the 2.0.0rc2 API on `version2`. V2 requires Python
-3.11 or newer; V1 still supports Python 3.10. While V2 is a prerelease, install it with `pip install --pre clean_ioc`
-or pin the release candidate explicitly.
+This guide covers migration from 1.24.0 to 2.0.0. Stay on `clean_ioc<2` if you need Python 3.10 or the v1 API.
+On Python 3.11 or newer, install v2 with `pip install "clean_ioc>=2,<3"`. For FastAPI, use
+`pip install "clean_ioc[fastapi]>=2,<3"`.
 
 V2 changes the container lifecycle: composition is mutable, but a runtime is immutable and fully compiled before application code starts.
 

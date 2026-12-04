@@ -11,10 +11,10 @@ do not need to inherit from Clean IoC types or use injection decorators.
 Its complete compiled graph is also an application policy surface: custom rules can enforce architecture, composition
 conventions, and source-level checks before runtime or in CI.
 
-Version 2 is currently a release candidate. Include `--pre` to install it:
+Install Clean IoC on Python 3.11 or newer. If you use 1.x, read [What’s new in 2.0](whats-new.md) before upgrading.
 
 ```bash
-pip install --pre clean_ioc
+pip install clean_ioc
 ```
 
 ## Minimal container

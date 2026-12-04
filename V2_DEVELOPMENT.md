@@ -2,8 +2,6 @@
 
 This document records the V2 architecture and implementation decisions made so far. It is intended for agents and maintainers extending V2 without accidentally restoring runtime graph construction, weakening build invariants, or breaking scope ownership.
 
-V2 is currently set to `2.0.0rc1` in project metadata. This is its first release candidate.
-
 ## Registration templates
 
 `register_registration_template(for_each=..., template=..., source_filter=...)` mirrors decorator-template source
@@ -348,7 +346,7 @@ complete supported matching, filtering, exposure, and public-root rules.
 - unversioned `GraphManifest` with deterministic fingerprints;
 - `GraphDiff`/`GraphChange` for semantic added, removed, and changed paths.
 
-All Clean IoC tooling JSON formats remain unversioned for this release candidate. Add schema version fields, version
+All Clean IoC tooling JSON formats remain unversioned in 2.0. Add schema version fields, version
 gates, legacy comparison branches, or migration adapters only as a separately planned compatibility change. Saved
 graphs and baselines should be regenerated when their format changes. Keep current-format round trips, deterministic
 fingerprints, and redaction intact.

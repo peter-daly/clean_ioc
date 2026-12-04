@@ -269,7 +269,7 @@ See [Graph-change policies](graph-change-policies.md) for complete Python and CL
 variant's completed analysis findings, and apply entry-point and semantic-drift policies against a named reference.
 Use `clean-ioc matrix module:object --format json` or `--format sarif` for combined reports.
 
-Graph manifests, build reports, and ownership reports are unversioned in this release candidate. They omit schema
+Graph manifests, build reports, and ownership reports are unversioned in 2.0. They omit schema
 version fields, and readers use the current format without version checks or migration adapters. Regenerate saved graphs
 and baselines when the format changes. Schema versioning is planned for a future release. Deterministic ordering and
 redaction still apply.

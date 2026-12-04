@@ -26,12 +26,12 @@ runtime child containers or proxy registrations. `BoundaryAlias` may optionally 
 name, and tag set while the source activation plan and runtime identity remain unchanged. See the
 [boundaries guide](docs/boundaries.md).
 
-> **2.0 release candidate:** the compiled API is being finalized for 2.0.0. Please report compatibility issues before
-> the stable release. V1 is not shipped as a parallel public API.
+> **Upgrading from 1.x?** Version 2 requires Python 3.11+ and replaces the mutable container API.
+> Pin `clean_ioc<2` until you complete the [migration guide](https://github.com/peter-daly/clean_ioc/blob/main/V1_TO_V2_UPGRADE.md).
 
 ```bash
-pip install --pre clean_ioc
-pip install --pre "clean_ioc[fastapi]"  # optional FastAPI integration
+pip install clean_ioc
+pip install "clean_ioc[fastapi]"  # optional FastAPI integration
 ```
 
 ## Minimal example
@@ -220,8 +220,7 @@ Analysis builds aggregate errors across independent roots; run builds preserve t
 identities, allowing wiring changes to be reviewed without serializing secrets. Entry points focus the default graph and
 enable warnings for unreachable registrations; every visible root is still compiled, validated, and resolvable.
 Manifests record the compiled cache and cleanup owner for every occurrence. Tooling JSON formats remain unversioned
-for this release candidate; regenerate saved graphs and baselines when the format changes. Schema versioning is planned
-for a future release.
+in 2.0. Regenerate saved graphs and baselines when the format changes.
 Cleanup-bearing transients retained by singletons are promoted to the singleton's declaring owner;
 ownership reports explain that decision without exposing runtime tokens or values.
 Sharing reports are static eligibility reports: they group occurrences by their compiled cache identity without
