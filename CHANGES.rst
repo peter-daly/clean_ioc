@@ -1,6 +1,10 @@
 Unreleased
 ----------
 
+
+2.1.0
+-----
+
     Add ``scope="task_per_call"`` for async-only service contracts. Each call
     owns an isolated scope in a dedicated asyncio task. Caller cancellation
     reaches activation or invocation once and waits for cleanup to finish.
