@@ -323,9 +323,10 @@ new scoped cache boundary and is finalized when that scope exits. The root conta
 | `singleton` | Owning container or compiled overlay scope | Settings, pools, long-lived clients |
 
 Pass these as plain strings to `lifespan=`. The declaration default `"auto"` means `"per_resolution"` for ordinary
-registrations. `scope="per_call"` instead gives every service method invocation a fresh scoped implementation and
-dependency graph while callers keep the same service interface. With that scope policy, `"auto"` becomes `"scoped"`;
-other concrete lifespans are invalid. See [Scopes](docs/scopes.md#one-scope-per-method-call). The exported `Lifespan`
+registrations. [`scope="per_call"`](docs/scopes.md#one-scope-per-method-call) gives every service method invocation a
+fresh scope. For async-only services, [`scope="task_per_call"`](docs/scopes.md#one-task-per-asynchronous-call) runs
+each call in its own asyncio task and waits for cleanup even when the caller is cancelled. Both keep the service
+interface unchanged and accept only `"auto"` or `"scoped"`, with `"auto"` becoming `"scoped"`. The exported `Lifespan`
 name is a `Literal` type alias for concrete lifespans, not an enum.
 
 Generator factories, context managers, and their async equivalents are finalized by their cache owner.

@@ -48,8 +48,9 @@ its dependency resolution, while `body` covers only its constructor or registere
 context-manager acquisition. Decorator and pre-configuration bodies have their own records. `activation` timing
 includes a registration's pre-configurations, dependencies, body, and decorators, so these nested durations overlap.
 Owner cleanup timing includes its finalizers, and individual finalizer cleanup timings overlap with that owner total.
-Do not add inclusive parent and child durations to claim a total. For `scope="per_call"`, target construction and
-cleanup are recorded separately from the application's service method, which is excluded from DI timing.
+Do not add inclusive parent and child durations to claim a total. For `scope="per_call"` and `scope="task_per_call"`,
+the profiler records target construction and cleanup separately. DI timing excludes the service method and the
+proxy's wait for the invocation task.
 
 `snapshot.records` contains compiled occurrence paths, including paths with no observed activity. A zero-count path
 means **not observed during this recording**, not unreachable or unused. `snapshot.groups` aggregates by registration;

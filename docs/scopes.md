@@ -85,6 +85,86 @@ scoped cache, while inheriting declared scope provisions and singleton owners. A
 or overlay follows that scope and fails after it closes. A root singleton that retains a handle keeps the root's frozen
 plan and owner even if the singleton was first resolved through a child or overlay.
 
+## One task per asynchronous call
+
+Use `scope="task_per_call"` when a caller may cancel an operation while its dependencies are closing. The same
+per-call isolation and contract checks apply. Every forwarded operation must be an `async def`, including
+`__call__` if present. The builder rejects synchronous and mixed contracts. Use `verify()` to check that known
+implementations and decorators match the contract's async methods. Constructors and finalizers can still be
+synchronous.
+
+```python
+import asyncio
+from collections.abc import AsyncIterator
+from contextvars import ContextVar
+from typing import Protocol
+
+from clean_ioc import ContainerBuilder
+
+active = ContextVar("active", default=False)
+
+
+class Session:
+    pass
+
+
+async def open_session() -> AsyncIterator[Session]:
+    token = active.set(True)
+    try:
+        yield Session()
+    finally:
+        active.reset(token)
+
+
+class Catalog(Protocol):
+    async def lookup(self, key: str) -> str: ...
+
+
+class LocalCatalog:
+    def __init__(self, session: Session):
+        self.session = session
+
+    async def lookup(self, key: str) -> str:
+        assert active.get()
+        return key.upper()
+
+
+async def main():
+    builder = ContainerBuilder()
+    builder.register(Session, factory=open_session, lifespan="scoped")
+    builder.register(Catalog, LocalCatalog, scope="task_per_call")
+    async with builder.build() as container:
+        catalog = container.resolve(Catalog)
+        assert await catalog.lookup("tea") == "TEA"
+        assert not active.get()
+
+
+asyncio.run(main())
+```
+
+Each call starts one asyncio task with a copy of the caller's context. That task creates the isolated scope,
+activates the compiled target and decorators, runs the method, and closes the scope before returning. It acquires
+collection members sequentially so their finalizers can reset tokens in the same context. Changes to `ContextVar`
+bindings stay in the task. Mutable values in the copied context can still be shared. Nested `task_per_call` calls
+each start a new task and close from the inside out. Allow for task scheduling overhead on very short calls.
+
+### Cancellation and failures
+
+* During activation or invocation, the handle forwards caller cancellation once. The scope closes resources
+  acquired so far. The caller still receives `asyncio.CancelledError` if the method catches cancellation and returns.
+* Once scope cleanup starts, caller cancellation cannot interrupt it. The handle waits through repeated
+  cancellation and returns a successful result only after cleanup succeeds. There is no cleanup timeout.
+  An operation that ignores cancellation or a finalizer that never finishes can keep the caller waiting.
+* A single failure propagates directly. If activation or invocation and cleanup both fail, an `ExceptionGroup`
+  contains the operation failure first and the cleanup failure second. Multiple finalizer failures stay grouped.
+  With cancellation, catch `asyncio.CancelledError` and inspect its `__cause__` for accompanying failures.
+
+Keep the bound scope and shared singleton owners open until all calls finish. Calls on a closed handle raise
+`ScopeClosedError`. Closing an owner does not wait for active calls or extend the lifetime of shared resources.
+Each invocation still closes its own scope. Protection applies to cancellation through the handle. Directly
+cancelling the invocation task, shutting down the loop, or starting application background tasks falls outside
+that guarantee.
+
 ## Async scopes and cleanup
 
 ```python
@@ -190,6 +270,7 @@ unchanged. Build a new root when a key must be absent because overlays do not ha
 | --- | --- |
 | Same composition, new cache boundary | `new_scope()` |
 | Fresh scoped dependencies for each service method call | `register(..., scope="per_call")` |
+| Async-only service with cleanup protected from caller cancellation | `register(..., scope="task_per_call")` |
 | Supply a request/framework value | `declare_slot(..., target="scoped")` + `scope.provide()` |
 | Supply an application startup instance | `declare_slot(..., target="container")` + `container.provide()` |
 | Change child registrations/decorators | `ScopeBuilder(parent, composition=handle)` + `build()` |

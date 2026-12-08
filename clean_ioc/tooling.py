@@ -1543,6 +1543,8 @@ def _component_description(component: Component) -> str:
         details.append("async")
     if component.manages_cleanup:
         details.append("cleanup")
+    if component.scope_policy == "task_per_call":
+        details.append("scope=task_per_call")
     if component.provider_mode is not None:
         details.append(f"provider={component.provider_mode}")
     if component.boundary is not None:
@@ -1617,7 +1619,7 @@ def _node_dict(
     if component.kind is ComponentKind.managed_provider:
         metadata["scope_policy"] = "per_call"
     if component.kind is ComponentKind.per_call_handle:
-        metadata["scope_policy"] = "per_call"
+        metadata["scope_policy"] = component.scope_policy
         metadata["deferred_target"] = (
             qualified_name(component.dependencies[0].service_type) if component.dependencies else None
         )

@@ -76,7 +76,8 @@ def test_long_lived_consumer_has_isolated_calls_after_first_resolving_child_clos
 
 
 @pytest.mark.parametrize("observed", [False, True])
-async def test_concurrent_calls_and_cancellation_keep_resource_ownership_separate(observed):
+@pytest.mark.parametrize("policy", ["per_call", "task_per_call"])
+async def test_concurrent_calls_and_cancellation_keep_resource_ownership_separate(observed, policy):
     class Resource:
         closed = False
 
@@ -110,7 +111,7 @@ async def test_concurrent_calls_and_cancellation_keep_resource_ownership_separat
 
     builder = ContainerBuilder()
     builder.register(Resource, factory=resource_factory, lifespan="scoped")
-    builder.register(Processor, Implementation, scope="per_call")
+    builder.register(Processor, Implementation, scope=policy)
     instrumentation = Instrumentation(ResolutionProfiler(sample_durations=0)) if observed else None
     async with builder.build(instrumentation=instrumentation) as container:
         processor = container.resolve(Processor)
@@ -120,7 +121,10 @@ async def test_concurrent_calls_and_cancellation_keep_resource_ownership_separat
         try:
             await asyncio.wait_for(asyncio.gather(*(event.wait() for event in ready.values())), timeout=5)
             assert len(created) == 2
-            assert tasks_seen == {"cancel": cancelled, "complete": completed}
+            if policy == "per_call":
+                assert tasks_seen == {"cancel": cancelled, "complete": completed}
+            else:
+                assert len({cancelled, completed, *tasks_seen.values()}) == 4
             cancelled.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await cancelled

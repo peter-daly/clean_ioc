@@ -43,7 +43,7 @@ if TYPE_CHECKING:
 
 Lifespan: TypeAlias = Literal["transient", "per_resolution", "scoped", "singleton"]
 LifespanPolicy: TypeAlias = Lifespan | Literal["auto"]
-ScopePolicy: TypeAlias = Literal["current", "per_call"]
+ScopePolicy: TypeAlias = Literal["current", "per_call", "task_per_call"]
 RootPolicy: TypeAlias = Literal["entrypoint", "resolvable", "dependency_only"]
 BundleRunScope: TypeAlias = Literal["boundary", "scope", "container"]
 K = TypeVar("K")
@@ -118,6 +118,7 @@ class _ComponentRecord:
     owner_id: int | None
     ownership_reason: str
     provider_mode: Literal["sync", "async"] | None
+    scope_policy: ScopePolicy
     position: int | None
     argument: str | None
     parent_id: int | None
@@ -219,6 +220,7 @@ class _ComponentDraft:
     owner_id: int | None = None
     ownership_reason: str = "No runtime-owned cache or cleanup"
     provider_mode: Literal["sync", "async"] | None = None
+    scope_policy: ScopePolicy = "current"
     position: int | None = None
     argument: str | None = None
     parent_id: int | None = None
@@ -247,6 +249,7 @@ class _ComponentDraft:
         owner_id: int | None = None,
         ownership_reason: str = "No runtime-owned cache or cleanup",
         provider_mode: Literal["sync", "async"] | None = None,
+        scope_policy: ScopePolicy = "current",
         position: int | None = None,
         argument: str | None = None,
         parent_id: int | None = None,
@@ -300,6 +303,7 @@ class _ComponentDraft:
         self.owner_id = owner_id
         self.ownership_reason = ownership_reason
         self.provider_mode = provider_mode
+        self.scope_policy = scope_policy
         self.position = position
         self.argument = argument
         self.parent_id = parent_id
@@ -440,6 +444,7 @@ class _ComponentDraft:
             owner_id=self.owner_id,
             ownership_reason=self.ownership_reason,
             provider_mode=self.provider_mode,
+            scope_policy=self.scope_policy,
             position=self.position,
             argument=self.argument,
             parent_id=self.parent_id,
@@ -748,6 +753,12 @@ class Component:
     @property
     def ownership_reason(self) -> str:
         return self._record.ownership_reason
+
+    @property
+    def scope_policy(self) -> ScopePolicy:
+        """Scope policy for method invocations on this occurrence."""
+
+        return self._record.scope_policy
 
     @property
     def provider_mode(self) -> Literal["sync", "async"] | None:

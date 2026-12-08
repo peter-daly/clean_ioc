@@ -365,13 +365,13 @@ def _component_lifespan(lifespan: legacy.Lifespan) -> Lifespan:
 
 
 def _component_policy(lifespan: LifespanPolicy, scope: ScopePolicy) -> legacy.Lifespan:
-    if scope not in ("current", "per_call"):
-        raise ValueError(f"scope must be 'current' or 'per_call'; got {scope!r}")
+    if scope not in ("current", "per_call", "task_per_call"):
+        raise ValueError(f"scope must be 'current', 'per_call' or 'task_per_call'; got {scope!r}")
     if lifespan == "auto":
-        return legacy.Lifespan.scoped if scope == "per_call" else legacy.Lifespan.per_resolution
+        return legacy.Lifespan.scoped if scope != "current" else legacy.Lifespan.per_resolution
     concrete = _legacy_lifespan(lifespan)
-    if scope == "per_call" and concrete is not legacy.Lifespan.scoped:
-        raise ValueError("scope='per_call' requires lifespan='auto' or 'scoped'")
+    if scope != "current" and concrete is not legacy.Lifespan.scoped:
+        raise ValueError(f"scope={scope!r} requires lifespan='auto' or 'scoped'")
     return concrete
 
 
@@ -3991,7 +3991,77 @@ def _checked_per_call_result(result: Any, service_type: Any, name: str, targets:
     return result
 
 
-def _per_call_proxy_type(service_type: Any, methods: tuple[tuple[str, Callable[..., Any], bool], ...]) -> type:
+async def _run_task_per_call(invoke: Callable[[Scope], typing.Awaitable[Any]], owner: Scope) -> Any:
+    invocation: Scope | None = None
+
+    async def run() -> Any:
+        nonlocal invocation
+        invocation = _per_call_scope(owner, task_per_call=True)
+        try:
+            result = await invoke(invocation)
+        except BaseException as error:
+            try:
+                await invocation._close_async()
+            except BaseException as cleanup:
+                if isinstance(error, asyncio.CancelledError):
+                    if error.__cause__ is not None:
+                        raise error from BaseExceptionGroup(
+                            "Task-per-call cancellation and cleanup failures", [error.__cause__, cleanup]
+                        )
+                    raise error from cleanup
+                raise BaseExceptionGroup("Task-per-call invocation and cleanup failed", [error, cleanup]) from None
+            raise
+        await invocation._close_async()
+        return result
+
+    operation = run()
+    try:
+        task = asyncio.create_task(operation)
+    except BaseException:
+        operation.close()
+        raise
+    cancellation = None
+    # Waiting on a set keeps cancellation of this waiter from cancelling cleanup.
+    while not task.done():
+        try:
+            await asyncio.wait({task})
+        except asyncio.CancelledError as error:
+            if cancellation is None:
+                cancellation = error
+                if invocation is None or not invocation._closed:
+                    task.cancel(*error.args)
+
+    if cancellation is None:
+        return task.result()
+    try:
+        task.result()
+    except asyncio.CancelledError as error:
+        raise cancellation from error.__cause__
+    except BaseException as error:
+        raise cancellation from error
+    raise cancellation
+
+
+def _per_call_scope(owner: Scope, *, task_per_call: bool = False) -> Scope:
+    owner._ensure_open()
+    observed = isinstance(owner, _ObservedScopeMixin)
+    if task_per_call:
+        invocation_class = _ObservedTaskPerCallScope if observed else _TaskPerCallScope
+    else:
+        invocation_class = _ObservedScope if observed else Scope
+    invocation = invocation_class(
+        owner._plan, container=owner.container, parent=owner, owners=owner._owners, inherit_scoped=False
+    )
+    if observed:
+        cast(_ObservedScopeMixin, invocation)._install_observation(
+            owner._profiler, owner._profile_fingerprint, owner._request_labels, owner._profile_paths
+        )
+    return invocation
+
+
+def _per_call_proxy_type(
+    service_type: Any, methods: tuple[tuple[str, Callable[..., Any], bool], ...], task_per_call: bool
+) -> type:
     contract = get_origin(service_type) or service_type
 
     def init(self: Any, scope: Scope, target: _RegistrationStep) -> None:
@@ -4011,28 +4081,22 @@ def _per_call_proxy_type(service_type: Any, methods: tuple[tuple[str, Callable[.
         "__replace__": replace,
     }
 
+    context_type, observed_context_type = (
+        (_TaskPerCallResolutionContext, _ObservedTaskPerCallResolutionContext)
+        if task_per_call
+        else (_PerCallResolutionContext, _ObservedPerCallResolutionContext)
+    )
+
     def make_forward(name: str, source: Callable[..., Any], asynchronous: bool) -> Callable[..., Any]:
         if asynchronous:
 
             async def forward(self: Any, /, *args: Any, **kwargs: Any) -> Any:
                 owner = self._per_call_scope
-                owner._ensure_open()
                 observed = isinstance(owner, _ObservedScopeMixin)
-                invocation_class = _ObservedScope if observed else Scope
-                invocation = invocation_class(
-                    owner._plan, container=owner.container, parent=owner, owners=owner._owners, inherit_scoped=False
-                )
-                if observed:
-                    cast(_ObservedScope, invocation)._install_observation(
-                        owner._profiler, owner._profile_fingerprint, owner._request_labels, owner._profile_paths
-                    )
-                async with invocation:
+
+                async def invoke(invocation: Scope) -> Any:
                     invocation._start_resolution()
-                    context = (
-                        _ObservedPerCallResolutionContext(invocation)
-                        if observed
-                        else _PerCallResolutionContext(invocation)
-                    )
+                    context = (observed_context_type if observed else context_type)(invocation)
                     try:
                         if observed:
                             target_key = _profile_key(self._per_call_target)
@@ -4049,27 +4113,20 @@ def _per_call_proxy_type(service_type: Any, methods: tuple[tuple[str, Callable[.
                     finally:
                         context.finish()
 
+                if task_per_call:
+                    return await _run_task_per_call(invoke, owner)
+                async with _per_call_scope(owner) as invocation:
+                    return await invoke(invocation)
+
         else:
 
             def forward(self: Any, /, *args: Any, **kwargs: Any) -> Any:
                 owner = self._per_call_scope
-                owner._ensure_open()
                 observed = isinstance(owner, _ObservedScopeMixin)
-                invocation_class = _ObservedScope if observed else Scope
-                invocation = invocation_class(
-                    owner._plan, container=owner.container, parent=owner, owners=owner._owners, inherit_scoped=False
-                )
-                if observed:
-                    cast(_ObservedScope, invocation)._install_observation(
-                        owner._profiler, owner._profile_fingerprint, owner._request_labels, owner._profile_paths
-                    )
+                invocation = _per_call_scope(owner)
                 with invocation:
                     invocation._start_resolution()
-                    context = (
-                        _ObservedPerCallResolutionContext(invocation)
-                        if observed
-                        else _PerCallResolutionContext(invocation)
-                    )
+                    context = (observed_context_type if observed else context_type)(invocation)
                     try:
                         if observed:
                             target_key = _profile_key(self._per_call_target)
@@ -4217,6 +4274,7 @@ class _PerCallStep(_Step):
     proxy_type: type
     target: _RegistrationStep
     bound_owner_token: str | None = None
+    task_per_call: bool = False
 
     def resolve(self, context: _RuntimeResolutionContext) -> Any:
         owner = context.scope if self.bound_owner_token is None else context.scope._owners[self.bound_owner_token]
@@ -5981,8 +6039,10 @@ def _required_container_slots(plan: _ExecutionPlan) -> tuple[_SlotInput, ...]:
     if not any(slot.scope == "container" for slot in plan.slot_inputs):
         return ()
     required: dict[tuple[Any, ...], _SlotInput] = {}
-    pending: list[tuple[Any, bool]] = [(plan.roots, False), (plan.provider_roots, False), (plan.warmup_steps, False)]
-    seen: set[tuple[int, bool]] = set()
+    managed_types = (ResolutionContext, legacy.CurrentGraph)
+    task_types = (*managed_types, Scope, legacy.Scope, legacy.Resolver, legacy.ScopeCreator)
+    pending: list[tuple[Any, tuple[type, ...]]] = [(plan.roots, ()), (plan.provider_roots, ()), (plan.warmup_steps, ())]
+    seen: set[tuple[int, tuple[type, ...]]] = set()
     carriers = (
         _RootPlan,
         _Step,
@@ -5992,8 +6052,8 @@ def _required_container_slots(plan: _ExecutionPlan) -> tuple[_SlotInput, ...]:
         _CompiledResolutionRequest,
     )
     while pending:
-        value, managed_context = pending.pop()
-        identity = (id(value), managed_context)
+        value, lookup_types = pending.pop()
+        identity = (id(value), lookup_types)
         if identity in seen:
             continue
         seen.add(identity)
@@ -6001,24 +6061,20 @@ def _required_container_slots(plan: _ExecutionPlan) -> tuple[_SlotInput, ...]:
             if value.slot.scope == "container":
                 required.setdefault(value.slot.key, value.slot)
         elif isinstance(value, _ManagedProviderStep):
-            pending.append((value.target, True))
+            pending.append((value.target, managed_types))
         elif isinstance(value, _PerCallStep):
-            pending.append((value.target, False))
+            pending.append((value.target, task_types if value.task_per_call else ()))
         elif type(value) in (tuple, list):
-            pending.extend((item, managed_context) for item in value)
+            pending.extend((item, lookup_types) for item in value)
         elif type(value) in (dict, types.MappingProxyType):
-            pending.extend((item, managed_context) for item in value.values())
+            pending.extend((item, lookup_types) for item in value.values())
         elif isinstance(value, carriers) and not isinstance(value, _ValueStep):
-            if (
-                managed_context
-                and isinstance(value, _ScopeStep)
-                and value.requested_type in (ResolutionContext, legacy.CurrentGraph)
-            ):
-                # Managed ResolutionContext can activate already-compiled roots
+            if isinstance(value, _ScopeStep) and value.requested_type in lookup_types:
+                # Dynamic lookups can activate already-compiled roots
                 # through these adapters. Unreachable conservative adapters,
                 # including architecture-only private roots, are not inputs.
-                pending.append((plan.managed_provider_roots, True))
-            pending.extend((getattr(value, item.name), managed_context) for item in fields(value))
+                pending.append((plan.managed_provider_roots, lookup_types))
+            pending.extend((getattr(value, item.name), lookup_types) for item in fields(value))
     return tuple(sorted(required.values(), key=lambda slot: slot.description))
 
 
@@ -7885,7 +7941,9 @@ class _Compiler:
             # Independent boundary roots are compiled after this preparation.
             or bool(self.blueprint.boundaries)
             or any(
-                draft.kind is ComponentKind.managed_provider or _is_managed_provider(draft.service_type)
+                draft.kind is ComponentKind.managed_provider
+                or draft.scope_policy == "task_per_call"
+                or _is_managed_provider(draft.service_type)
                 for draft in self.graph._drafts.values()
             )
         )
@@ -9721,13 +9779,20 @@ class _Compiler:
             )
         source_registration = self._specialized_registration_sources.get(registration.id, registration)
         _, scope_policy = layer.registration_policies.get(source_registration.id, ("per_resolution", "current"))
-        if scope_policy == "per_call" and not per_call_target and not self._source_inspection:
+        if scope_policy != "current" and not per_call_target and not self._source_inspection:
             contract_type = (
                 registration.service_type
                 if requested_service_type == registration.implementation
                 else requested_service_type
             )
             methods = _per_call_methods(contract_type)
+            task_per_call = scope_policy == "task_per_call"
+            if task_per_call and any(not asynchronous for _, _, asynchronous in methods):
+                raise ContainerBuildError(
+                    f"scope='task_per_call' requires async methods only on {self._qualified_name(contract_type)}",
+                    code="task-per-call-async-only",
+                    path=self._current_path(requested_service_type),
+                )
             if _analysis_active():
                 _verify_check(_validate_per_call_implementation, registration.implementation, contract_type, methods)
             component, draft = self._draft(
@@ -9744,6 +9809,7 @@ class _Compiler:
                 origin=origin,
                 declared_service_type=registration.declared_service_type,
             )
+            draft.scope_policy = scope_policy
             singleton = next(
                 (frame for frame in reversed(self._retention_frames()) if frame.lifespan == legacy.Lifespan.singleton),
                 None,
@@ -9770,6 +9836,8 @@ class _Compiler:
             finally:
                 self._frames.pop()
             draft.dependency_ids = (target_component.occurrence_id,)
+            if task_per_call:
+                target_step = self._managed_adapter_target(target_step)
             if not isinstance(target_step, _RegistrationStep):
                 raise RuntimeError("Per-call target did not compile to a registration step")
             for decorator in target_step.decorators:
@@ -9789,9 +9857,10 @@ class _Compiler:
                     )
                 )
             return component, _PerCallStep(
-                _per_call_proxy_type(contract_type, methods),
+                _per_call_proxy_type(contract_type, methods, task_per_call),
                 target_step,
                 singleton.owner_token if singleton is not None else None,
+                task_per_call=task_per_call,
             )
         if _analysis_active():
             self._validate_captive_lifespan(
@@ -9852,7 +9921,7 @@ class _Compiler:
             boundary_kind,
             self._source_inspection,
         )
-        subplan_allowed = map_definition is None and not per_call_target and scope_policy != "per_call"
+        subplan_allowed = map_definition is None and not per_call_target and scope_policy == "current"
         cached = self._invariant_subplans.get(subplan_key) if subplan_allowed else None
         if cached is not None and not any(item in self._stack for item in cached.registrations):
             self._subplan_registrations.extend(cached.registrations)
@@ -10296,6 +10365,7 @@ class _Compiler:
             implementation_type=source.implementation_type,
         )
         draft.boundary = source.boundary
+        draft.scope_policy = source.scope_policy
         draft.slot_binding = source.slot_binding
         draft.cache_owner = source.cache_owner
         draft.cleanup_owner = source.cleanup_owner
@@ -14848,6 +14918,10 @@ class _PerCallResolutionContext(_RuntimeResolutionContext):
         self.captured_targets: list[Any] = []
 
 
+class _TaskPerCallResolutionContext(_ManagedResolutionContext, _PerCallResolutionContext):
+    __slots__ = ()
+
+
 class _ObservedFinalizerAwaitable:
     """Record both awaited cleanup and rejection by synchronous owner close."""
 
@@ -14976,6 +15050,10 @@ class _ObservedManagedResolutionContext(_ManagedResolutionContext, _ObservedReso
 
 
 class _ObservedPerCallResolutionContext(_ObservedResolutionContext, _PerCallResolutionContext):
+    __slots__ = ()
+
+
+class _ObservedTaskPerCallResolutionContext(_TaskPerCallResolutionContext, _ObservedResolutionContext):
     __slots__ = ()
 
 
@@ -15592,6 +15670,7 @@ async def _observed_call_async(profiler: ResolutionProfiler, key: tuple[str, str
 
 
 class _ObservedScopeMixin:
+    _context_type = _ObservedResolutionContext
     _profiler: ResolutionProfiler
     _profile_fingerprint: str
     _request_labels: dict[Any, str]
@@ -15622,7 +15701,7 @@ class _ObservedScopeMixin:
         key = self._request_key(service_type)
 
         def call() -> TService:
-            context = _ObservedResolutionContext(scope)
+            context = self._context_type(scope)
             try:
                 return cast(TService, context.resolve_root(service_type, filter))
             finally:
@@ -15637,7 +15716,7 @@ class _ObservedScopeMixin:
         key = self._request_key(service_type)
 
         async def call() -> TService:
-            context = _ObservedResolutionContext(scope)
+            context = self._context_type(scope)
             try:
                 return cast(TService, await context.resolve_root_async(service_type, filter))
             finally:
@@ -15691,6 +15770,30 @@ class _ObservedScopeMixin:
 
 class _ObservedScope(_ObservedScopeMixin, Scope):
     pass
+
+
+class _TaskPerCallScope(Scope):
+    """Dynamic lookups on an injected invocation scope also use frozen managed targets."""
+
+    def resolve(self, service_type: TypeForm[TService], filter: ComponentFilter = default_component_filter) -> TService:
+        context = _ManagedResolutionContext(self)
+        try:
+            return cast(TService, context.resolve_root(service_type, filter))
+        finally:
+            context.finish()
+
+    async def resolve_async(
+        self, service_type: TypeForm[TService], filter: ComponentFilter = default_component_filter
+    ) -> TService:
+        context = _ManagedResolutionContext(self)
+        try:
+            return cast(TService, await context.resolve_root_async(service_type, filter))
+        finally:
+            context.finish()
+
+
+class _ObservedTaskPerCallScope(_ObservedScopeMixin, _TaskPerCallScope):
+    _context_type = _ObservedManagedResolutionContext
 
 
 class _ObservedContainer(_ObservedScopeMixin, Container):
@@ -17187,8 +17290,8 @@ class _BuilderBase:
         new_lifespan = old_lifespan if lifespan is None else lifespan
         new_scope = old_scope if scope is _SCOPE_UNSET else cast(ScopePolicy, scope)
         effective_lifespan = _component_policy(new_lifespan, new_scope)
-        if new_scope == "per_call" and component_id in self._provider_maps:
-            raise ValueError("Provider-map registrations cannot use scope='per_call'")
+        if new_scope != "current" and component_id in self._provider_maps:
+            raise ValueError(f"Provider-map registrations cannot use scope={new_scope!r}")
         dependency_config = None if arguments is None else _arguments_to_dependency_config(arguments, allow_remove=True)
         try:
             self._composition.patch_registration(
