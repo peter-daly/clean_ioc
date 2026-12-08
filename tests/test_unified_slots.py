@@ -731,6 +731,30 @@ async def test_reachable_managed_context_requires_its_frozen_internal_root_input
         assert supplied is value
 
 
+async def test_task_per_call_dynamic_lookup_requires_its_frozen_slot_inputs(compile_runtime):
+    from clean_ioc import Scope
+
+    class Service:
+        def __init__(self, scope: Scope):
+            self.scope = scope
+
+        async def read(self) -> Value:
+            return await self.scope.resolve_async(Value)
+
+    builder = ContainerBuilder()
+    builder.set_provider_roots([])
+    builder.declare_slot(
+        Value, target="container", binding="dynamic", when=cf.parent(cf.service_type_is(AsyncManagedProvider[Value]))
+    )
+    builder.register(Service, scope="task_per_call")
+    container = compile_runtime(builder)
+    with pytest.raises(ScopeProvisionError, match="dynamic"):
+        container.check_ready()
+    value = Value()
+    container.provide(Value, value, binding="dynamic")
+    assert await container.resolve(Service).read() is value
+
+
 def test_implicit_binding_cannot_mix_container_and_scoped_lifetimes():
     builder = ContainerBuilder()
     builder.declare_slot(Value, target="container")

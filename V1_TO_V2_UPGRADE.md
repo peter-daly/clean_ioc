@@ -418,7 +418,7 @@ Use an ordinary scope for the same composition and new request/unit-of-work stat
 
 ## Lifespan migration
 
-V2 replaces the `Lifespan` enum with string literals. Remove the enum import and pass one of `"transient"`, `"per_resolution"`, `"scoped"`, or `"singleton"`. The V1 `Lifespan.once_per_graph` member becomes `"per_resolution"`. V2's default `lifespan="auto"` normally chooses `per_resolution`; it chooses `scoped` for a `scope="per_call"` target.
+V2 replaces the `Lifespan` enum with string literals. Remove the enum import and pass one of `"transient"`, `"per_resolution"`, `"scoped"`, or `"singleton"`. The V1 `Lifespan.once_per_graph` member becomes `"per_resolution"`. V2's default `lifespan="auto"` normally chooses `per_resolution`. It chooses `scoped` for both `scope="per_call"` and `scope="task_per_call"`.
 
 ```python
 # V1
