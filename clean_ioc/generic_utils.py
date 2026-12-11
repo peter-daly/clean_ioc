@@ -1,6 +1,7 @@
+import inspect
 import types
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from itertools import combinations
 from typing import (
     Any,
@@ -133,18 +134,29 @@ def resolve_typevar_bindings(
     return _rebuild_type(annotation, resolved_arguments)
 
 
-def _resolve_typevar_identities(annotation: Any, bindings: dict[TypeVar, Any]) -> Any:
+def _resolve_typevar_identities(
+    annotation: Any, bindings: dict[TypeVar, Any], *, preserve_aliases: bool = False
+) -> Any:
     """Substitute one inheritance edge without conflating same-named variables."""
     if isinstance(annotation, TypeVar):
         return bindings.get(annotation, annotation)
     if isinstance(annotation, list):
-        return [_resolve_typevar_identities(item, bindings) for item in annotation]
+        return [_resolve_typevar_identities(item, bindings, preserve_aliases=preserve_aliases) for item in annotation]
     if isinstance(annotation, tuple):
-        return tuple(_resolve_typevar_identities(item, bindings) for item in annotation)
-    arguments = get_args(annotation)
+        return tuple(
+            _resolve_typevar_identities(item, bindings, preserve_aliases=preserve_aliases) for item in annotation
+        )
+    positional = preserve_aliases and isinstance(annotation, types.GenericAlias)
+    arguments = annotation.__args__ if positional else get_args(annotation)
     if not arguments:
         return annotation
-    resolved = tuple(_resolve_typevar_identities(item, bindings) for item in arguments)
+    resolved = tuple(
+        _resolve_typevar_identities(item, bindings, preserve_aliases=preserve_aliases) for item in arguments
+    )
+    if preserve_aliases and resolved == arguments:
+        return annotation
+    if positional:
+        return _rebase_positional_alias(annotation, annotation.__origin__, resolved)
     if get_origin(annotation) is Callable and isinstance(resolved[0], list):
         copy_with = getattr(annotation, "copy_with", None)
         if callable(copy_with):
@@ -154,13 +166,93 @@ def _resolve_typevar_identities(annotation: Any, bindings: dict[TypeVar, Any]) -
     return _rebuild_type(annotation, resolved)
 
 
-def _project_service_type(service_type: Any, contract_type: Any) -> Any | None:
+def _same_generic_key(left: Any, right: Any) -> bool:
+    return left is right or (hash(left) == hash(right) and left == right and right == left)
+
+
+def _rebase_positional_alias(alias: Any, origin: type, arguments: tuple[Any, ...] | None = None) -> Any:
+    source = get_origin(alias)
+    original = alias.__args__
+    if arguments is None:
+        arguments = original
+    if origin is source and arguments == original:
+        return alias
+    if inspect.getattr_static(origin, "__class_getitem__", None) is None:
+        raise ValueError(f"No positional alias on {origin!r}")
+    alias_type = type(alias)
+    if alias_type.__eq__ is types.GenericAlias.__eq__ and alias_type.__hash__ is types.GenericAlias.__hash__:
+        binding = types.GenericAlias(origin, arguments)
+        restored = types.GenericAlias(source, binding.__args__ if arguments == original else original)
+    else:
+        binding = _rebuild_type(origin, get_args(alias) if arguments == original else arguments)
+        if type(binding) is not alias_type or get_origin(binding) is not origin or binding.__args__ != arguments:
+            raise ValueError(f"Cannot preserve positional alias {alias!r} on {origin!r}")
+        restored = _rebuild_type(source, get_args(binding) if arguments == original else get_args(alias))
+    # Native equality can include state beyond the origin and arguments, such as unpacking.
+    if not _same_generic_key(alias, restored):
+        raise ValueError(f"Cannot preserve positional alias {alias!r} on {origin!r}")
+    return binding
+
+
+def _positional_specializations(request: Any, bindings: GenericTypeMap) -> dict[type, Any]:
+    """Collect positional views that the registration's named bindings cannot describe."""
+    positions: dict[type, Any] = {}
+    seen: set[Any] = set()
+
+    def visit(view: Any) -> None:
+        alias_origin = get_origin(view)
+        origin = alias_origin or view
+        if not isinstance(origin, type) or view in seen:
+            return
+        seen.add(view)
+        parameters = getattr(origin, "__parameters__", ())
+        if any(not isinstance(parameter, TypeVar) for parameter in parameters):
+            raise ValueError("Cannot establish positions for non-TypeVar parameters")
+        arguments = get_args(view)
+        if parameters:
+            effective = tuple(bindings[parameter] for parameter in parameters)
+            if alias_origin is None:
+                natural = GenericTypeMap(view)
+                arguments = tuple(natural[parameter] for parameter in parameters)
+            elif not arguments or not _same_generic_key(view, _rebuild_type(origin, arguments)):
+                raise ValueError("Cannot reconstruct the named generic alias")
+            if arguments != effective:
+                # The named map can hide a conflicting assignment on another branch.
+                raise ValueError("Named bindings do not preserve this generic base's positions")
+            local = dict(zip(parameters, effective, strict=True))
+        else:
+            local = {}
+            if alias_origin is not None:
+                previous = positions.setdefault(origin, view)
+                if not _same_generic_key(previous, view):
+                    raise ValueError("Conflicting positional specializations")
+        for base in _generic_base_views(origin, local, preserve_positional=True):
+            visit(base)
+
+    visit(request)
+    return positions
+
+
+def _generic_base_views(origin: type, bindings: dict[TypeVar, Any], *, preserve_positional: bool) -> Iterator[Any]:
+    # getattr(__orig_bases__) can inherit stale bases from a grandparent.
+    # Only declarations on this class describe its immediate generic edges.
+    for base in vars(origin).get("__orig_bases__", origin.__bases__):
+        if (get_origin(base) or base) in GenericDefinitionClasses:
+            continue
+        base = normalize_type_alias(base)
+        if bindings or not preserve_positional:
+            base = _resolve_typevar_identities(base, bindings, preserve_aliases=preserve_positional)
+        yield base
+
+
+def _project_service_type(service_type: Any, contract_type: Any, *, preserve_positional: bool = False) -> Any | None:
     """Project an explicit registered-service hierarchy onto a generic base.
 
     Return the base with its inherited arguments, None for unrelated types, and
     reject conflicting inheritance paths. Unresolved variables remain variables;
     matching a closed contract or binding a decorator is a later compiler step.
     This deliberately does not infer membership from an implementation class.
+    Strict scalar identity can carry PEP 585 positions through bare bases.
     """
     service_type = normalize_type_alias(service_type)
     contract_type = normalize_type_alias(contract_type)
@@ -169,27 +261,35 @@ def _project_service_type(service_type: Any, contract_type: Any) -> Any | None:
         return None
     results: list[Any] = []
 
-    def visit(current: Any, path: frozenset[type]) -> None:
+    def visit(current: Any, path: frozenset[type], positional: Any = None) -> None:
         current = normalize_type_alias(current)
-        origin = get_origin(current) or current
+        alias_origin = get_origin(current)
+        origin = alias_origin or current
         if not isinstance(origin, type) or origin in path or contract_origin not in origin.__mro__:
             return
         parameters = getattr(origin, "__parameters__", ())
         if any(not isinstance(parameter, TypeVar) for parameter in parameters):
             raise ValueError("Service projection supports TypeVar parameters only, not ParamSpec or TypeVarTuple")
-        arguments = get_args(current) or parameters
+        arguments = get_args(current)
+        if not arguments and (alias_origin is None or not preserve_positional):
+            arguments = parameters
         bindings = dict(zip(parameters, arguments, strict=True)) if parameters else {}
+        if preserve_positional:
+            if parameters:
+                positional = None
+            elif alias_origin is not None and getattr(current, "__args__", None) is not None:
+                positional = current
         if origin is contract_origin:
-            projected = _rebuild_type(origin, arguments)
+            projected = (
+                _rebase_positional_alias(positional, origin)
+                if positional is not None
+                else _rebuild_type(origin, arguments)
+            )
             if projected not in results:
                 results.append(projected)
             return
-        # getattr(__orig_bases__) can inherit stale bases from a grandparent.
-        # Only declarations on this class describe its immediate generic edges.
-        for base in vars(origin).get("__orig_bases__", origin.__bases__):
-            if (get_origin(base) or base) in GenericDefinitionClasses:
-                continue
-            visit(_resolve_typevar_identities(normalize_type_alias(base), bindings), path | {origin})
+        for base in _generic_base_views(origin, bindings, preserve_positional=preserve_positional):
+            visit(base, path | {origin}, positional)
 
     visit(service_type, frozenset())
     if len(results) > 1:

@@ -9,6 +9,7 @@ clear meaning:
 | a plain value | That exact value |
 | `select(filter)` | A component selected by the filter, even when the parameter has a Python default |
 | `select(filter, prefer=chain)` | An eligible single dependency, using ordered soft preferences to break ties |
+| `select(filter, require_one=True)` | A scalar dependency with exactly one eligible registration in the winning layer and tier |
 | `inject()` | The ordinary unnamed component, even when the parameter has a Python default |
 | `derive(function)` | A value computed from static component metadata during `build()` |
 | `build_arg(name)` | One named build input, compiled as a frozen value |
@@ -130,6 +131,24 @@ Selection is a normal dependency edge. Missing components, circular paths, async
 are therefore checked during `build()`. For a collection parameter, the filter is applied to every candidate while
 preserving the container's normal candidate order.
 
+Use `require_one=True` to require a unique registration in the winning layer and definition tier for a scalar
+argument. This manager requires one unnamed storage registration.
+
+```python
+class Manager:
+    def __init__(self, storage: Storage):
+        self.storage = storage
+
+
+builder.register(Storage, DatabaseStorage)
+builder.register(Manager, arguments={"storage": select(require_one=True)})
+```
+
+One eligible child registration can override an inherited registration. A preference that selects a unique winner
+also satisfies the requirement. The check runs before any factory activates. It applies to direct scalar dependencies.
+Collection arguments continue to inject every eligible member, and injected providers use their existing target
+selection rules.
+
 Use `inject()` when a parameter has a Python default but composition should force ordinary unnamed injection:
 
 ```python
@@ -244,9 +263,23 @@ policy audit; impossible required binding still fails locally.
 For a single injected service, the compiler first applies service-type, generic-definition and visibility rules,
 compiles candidate graphs, and applies registration `when` and the argument's boolean filter. It then keeps candidates
 with the highest `parent_precedence` (default `0`), applies the consumer's preference chain, and finally applies the
-surviving registrations' own preference chains. Only a final tie uses normal candidate order: within the same layer and
-definition tier, the latest registration wins and produces an ambiguity warning. Injected `Provider[T]` and
-`AsyncProvider[T]` require a unique final winner instead.
+surviving registrations' own preference chains. The first remaining candidate supplies the dependency. Within a
+local registry, newer registrations for the same key come first. `verify()` reports an ambiguity warning when
+multiple candidates remain. Injected `Provider[T]` and `AsyncProvider[T]` require a unique final winner.
+
+With `select(..., require_one=True)`, the first remaining candidate determines the declaration layer and public
+definition tier to check. Boundaries count in the scope that declares them, and an alias takes its tier from its
+public contract. Each candidate is counted by its original registration and the specialization of its source key.
+Source keys that compare equal by Python's normal key equality count once for the same registration.
+A service view and an implementation view can also count once when composition can prove that a common service
+key preserves all named TypeVar bindings and positional generic arguments, including inherited arguments and
+defaults. For an alias, the compiler uses native equality and hashing to check that reconstruction preserves any
+additional state that defines the source key, including unpacking or custom alias state. Missing, conflicting,
+or otherwise inconclusive evidence leaves each view with its original source key. The check uses generic metadata
+without reevaluating derived arguments.
+If multiple candidates remain in that layer and tier, `build()` raises `ContainerBuildError` and `verify()` reports
+an error. Both use the code `ambiguous-selection`.
+When the check succeeds, the same first candidate supplies the dependency.
 
 This sequence covers constructor, injected factory, decorator and pre-configuration arguments. A high precedence or a
 preference match cannot bypass the hard filter. See the [complete selection order](filtering.md#single-dependency-selection-order).

@@ -78,8 +78,11 @@ For an injected single dependency, selection proceeds in this order:
 3. Keep those with the highest effective `parent_precedence` (default `0`).
 4. Narrow any remaining tie using the consumer's `select(..., prefer=chain)`.
 5. Narrow any remaining tie using each candidate's registration `prefer=chain`.
-6. If still tied, an ordinary dependency takes the first remaining candidate (LIFO within a layer/tier); analysis reports a warning.
-   Injected `Provider[T]` and `AsyncProvider[T]` instead require a unique final winner and report an ambiguity error.
+6. If still tied, an ordinary dependency takes the first remaining candidate. Analysis reports a warning.
+   With `select(..., require_one=True)`, more than one candidate in that declaration layer and public definition
+   tier raises `ambiguous-selection`. Equivalent views of the same registration and specialization count once.
+   A successful check selects the same first candidate.
+   Injected `Provider[T]` and `AsyncProvider[T]` require a unique final winner and report an ambiguity error.
 
 A later phase cannot restore an excluded candidate. Preference callbacks are skipped once at most one candidate
 remains. See [ordered soft preferences](#ordered-soft-preferences) for the stage-by-stage narrowing rules.

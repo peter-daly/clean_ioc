@@ -46,6 +46,7 @@ class _SelectArgument:
     filter: ComponentFilter
     policy_kind: str = "select"
     prefer: ComponentPreference | None = None
+    require_one: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,14 +83,19 @@ REMOVE = _Remove()
 
 
 def select(
-    filter: ComponentFilter = default_component_filter, *, prefer: ComponentPreference | None = None
+    filter: ComponentFilter = default_component_filter,
+    *,
+    prefer: ComponentPreference | None = None,
+    require_one: bool = False,
 ) -> _SelectArgument:
-    """Select a component for an argument, ignoring any Python default."""
+    """Select a dependency even with a Python default. Set require_one to reject scalar ties."""
 
     if not callable(filter):
         raise TypeError("select() requires a component filter")
     _validate_preference(prefer)
-    return _SelectArgument(filter, prefer=prefer)
+    if not isinstance(require_one, bool):
+        raise TypeError("require_one must be a bool")
+    return _SelectArgument(filter, prefer=prefer, require_one=require_one)
 
 
 def build_arg(name: str, *, default: Any = _MISSING_BUILD_ARG) -> _DerivedArgument:

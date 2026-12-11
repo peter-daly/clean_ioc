@@ -93,8 +93,12 @@ from .components import (
 )
 from .generic_utils import (
     _bind_typevar_identities,
+    _positional_specializations,
     _project_service_type,
+    _rebase_positional_alias,
+    _rebuild_type,
     _resolve_typevar_identities,
+    _same_generic_key,
     _typevar_identities,
     constructor_type,
 )
@@ -6254,6 +6258,116 @@ class _CompiledCandidate:
     is_fallback: bool = False
 
 
+_ScalarDefinitionTier = typing.Literal["exact", "pattern", "open"]
+
+
+@dataclass(frozen=True, slots=True)
+class _ScalarCandidateDetails:
+    definition: Any
+    source_registration: legacy._Registration
+    source_request: Any
+    tier: _ScalarDefinitionTier
+
+
+def _scalar_generic_binding(request: Any, bindings: GenericTypeMap) -> Any:
+    """Spell omitted or defaulted generic arguments with their visible bindings."""
+    alias_origin = get_origin(request)
+    origin = alias_origin or request
+    parameters = getattr(origin, "__parameters__", ())
+    if not isinstance(parameters, tuple) or not parameters:
+        return request
+    if any(not isinstance(parameter, TypeVar) for parameter in parameters):
+        return request
+    effective = tuple(bindings.get(parameter, _NO_TYPEVAR_DEFAULT) for parameter in parameters)
+    if any(value is _NO_TYPEVAR_DEFAULT for value in effective):
+        return request
+    arguments = get_args(request)
+    if arguments == effective:
+        return request
+    if alias_origin is not None and (
+        len(arguments) != len(parameters)
+        or not _same_generic_key(request, _rebuild_type(origin, arguments))
+        or any(
+            argument != value
+            and argument is not parameter
+            and not (
+                argument is getattr(parameter, "__default__", _NO_TYPEVAR_DEFAULT) and _typevar_identities(argument)
+            )
+            for argument, parameter, value in zip(arguments, parameters, effective, strict=True)
+        )
+    ):
+        return request
+    specialized = _rebuild_type(origin, effective)
+    if (
+        get_origin(specialized) is origin
+        and get_args(specialized) == effective
+        and (alias_origin is None or type(specialized) is type(request))
+        and GenericTypeMap(specialized) == bindings
+    ):
+        return specialized
+    return request
+
+
+def _scalar_source_binding(registration: legacy._Registration, request: Any) -> Any:
+    """Use a service key only when the conversion preserves the source specialization."""
+    service = registration.service_type
+    source = get_origin(request) or request
+    contract = get_origin(service) or service
+    if source is not contract and source is not constructor_type(registration.implementation):
+        return request
+    try:
+        observed = GenericTypeMap(request)
+        source_view = _scalar_generic_binding(request, observed)
+        if source is contract:
+            return source_view
+        source_positions = _positional_specializations(source_view, observed)
+        projection = _project_service_type(source_view, service, preserve_positional=True)
+        binding = _scalar_generic_binding(service if projection is None else projection, observed)
+        if GenericTypeMap(binding) != observed:
+            return request
+        service_positions = _positional_specializations(binding, observed)
+        if projection is not None and (projected := service_positions.get(contract)) is not None:
+            # A nominal path can carry the same positional specialization to
+            # the contract. All other inherited positions must still match.
+            for origin, positional in tuple(source_positions.items()):
+                if (
+                    origin is not contract
+                    and contract in origin.__mro__
+                    and _same_generic_key(_rebase_positional_alias(positional, contract), projected)
+                ):
+                    del source_positions[origin]
+                    source_positions.setdefault(contract, projected)
+        if source_positions.keys() != service_positions.keys() or any(
+            not _same_generic_key(positional, service_positions[origin])
+            for origin, positional in source_positions.items()
+        ):
+            return request
+    except MemoryError:
+        raise
+    except Exception:
+        # Optional proof can invoke a custom alias constructor or equality.
+        return request
+    return binding
+
+
+def _scalar_definition_tier(definition: Any, service_type: Any, *, explicit_pattern: bool) -> _ScalarDefinitionTier:
+    if definition == service_type:
+        return "exact"
+    arguments = get_args(definition)
+    if not arguments:
+        return "open"
+    if explicit_pattern:
+        return "pattern"
+    # An open generic alias can spell its public key as Service[T]. Only
+    # constraints, repeated variables, or concrete structure narrow its domain.
+    if all(
+        isinstance(argument, TypeVar) and not argument.__constraints__ and argument.__bound__ in (None, object)
+        for argument in arguments
+    ) and len(set(arguments)) == len(arguments):
+        return "open"
+    return "pattern"
+
+
 def _frame_description(frame: _CompilerFrame, name: Callable[[Any], str] = qualified_name) -> str:
     label = name(frame.label)
     if frame.kind is ComponentKind.pre_configuration:
@@ -8531,12 +8645,15 @@ class _Compiler:
         root_only: bool = False,
         dependency_only_only: bool = False,
         fallback_only: bool = False,
+        strict_candidates: dict[int, _ScalarCandidateDetails] | None = None,
     ) -> list[_CompiledCandidate]:
         if fallback_only and not self._has_fallbacks:
             return []
         service_type = normalize_type_alias(service_type)
         local_registrations = self.blueprint.local_registrations(self._area, service_type)
         visible_registrations = self.blueprint.visible_registrations(service_type, self._area)
+        first_open_local = None
+        open_service_type = None
         if self._has_fallbacks:
             local_registrations = [
                 item for item in local_registrations if (item[0].id in item[1].fallback_ids) == fallback_only
@@ -8544,12 +8661,14 @@ class _Compiler:
             visible_registrations = [
                 item for item in visible_registrations if (item[0].id in item[1].fallback_ids) == fallback_only
             ]
-            if fallback_only and get_origin(service_type) is not None:
+            if fallback_only and (open_service_type := get_origin(service_type)) is not None:
                 # Explicit fallbacks remain available even when exact ordinary
                 # registrations exist but fail the request's filter.
+                if strict_candidates is not None:
+                    first_open_local = len(local_registrations)
                 local_registrations.extend(
                     item
-                    for item in self.blueprint.local_registrations(self._area, get_origin(service_type))
+                    for item in self.blueprint.local_registrations(self._area, open_service_type)
                     if item[0].id in item[1].fallback_ids
                 )
         if dependency_only_only or (root_only and self._has_dependency_only):
@@ -8572,10 +8691,12 @@ class _Compiler:
             *((registration, layer, None) for registration, layer in local_registrations),
             *visible_registrations,
         ]
-        if not registrations and not fallback_only and get_origin(service_type) is not None:
+        if not registrations and not fallback_only and (open_service_type := get_origin(service_type)) is not None:
+            if strict_candidates is not None:
+                first_open_local = 0
             registrations = [
                 (registration, layer, None)
-                for registration, layer in self.blueprint.local_registrations(self._area, get_origin(service_type))
+                for registration, layer in self.blueprint.local_registrations(self._area, open_service_type)
                 if registration.id not in layer.fallback_ids
                 and (
                     not (root_only or dependency_only_only)
@@ -9050,6 +9171,22 @@ class _Compiler:
                     reasons.append("the occurrence retains its frozen parent singleton plan")
                 reason_codes = tuple(codes)
                 reason = "; ".join(reasons)
+            if strict_candidates is not None:
+                definition = service_type
+                explicit_pattern = False
+                if visibility_target is not None:
+                    definition = visibility_target.service_type
+                elif first_open_local is not None and registration_index >= first_open_local:
+                    definition = open_service_type
+                elif source_registration.id in layer.pattern_ids:
+                    definition = source_registration.service_type
+                    explicit_pattern = True
+                strict_candidates[component.occurrence_id] = _ScalarCandidateDetails(
+                    definition,
+                    source_registration,
+                    source_service_type,
+                    _scalar_definition_tier(definition, service_type, explicit_pattern=explicit_pattern),
+                )
             candidates.append(
                 _CompiledCandidate(
                     component,
@@ -9085,6 +9222,48 @@ class _Compiler:
             )
         return candidates
 
+    @staticmethod
+    def _effective_scalar_candidates(
+        candidates: list[_CompiledCandidate], strict_candidates: dict[int, _ScalarCandidateDetails]
+    ) -> list[_CompiledCandidate]:
+        # The normal scalar winner anchors the check. Boundaries share their
+        # declaring scope's owner, even when visibility changes candidate order.
+        winner = candidates[0]
+        if winner.source_layer is None:
+            raise RuntimeError("Eligible scalar registration is missing its declaration layer")
+        owner = winner.source_layer.owner_token
+        winning = strict_candidates[winner.component.occurrence_id]
+        source_views: dict[tuple[str, Any], tuple[_CompiledCandidate, Any]] = {}
+        for candidate in candidates:
+            layer = candidate.source_layer
+            registration_id = candidate.source_registration_id
+            if layer is None or registration_id is None:
+                raise RuntimeError("Eligible scalar candidate is missing its source registration")
+            if layer.owner_token != owner:
+                continue
+            details = strict_candidates[candidate.component.occurrence_id]
+            if details.tier != winning.tier:
+                continue
+            if (
+                winning.tier == "pattern"
+                and details.definition != winning.definition
+                and (
+                    patterns.more_specific(details.definition, winning.definition)
+                    or patterns.more_specific(winning.definition, details.definition)
+                )
+            ):
+                continue
+            # Separate aliases can admit the same registration specialization.
+            binding = _scalar_source_binding(details.source_registration, details.source_request)
+            source_key = (registration_id, details.source_request)
+            first, previous = source_views.setdefault(source_key, (candidate, binding))
+            if not _same_generic_key(previous, binding):
+                source_views[source_key] = (first, details.source_request)
+        registrations: dict[tuple[str, Any], _CompiledCandidate] = {}
+        for (registration_id, _), (candidate, binding) in source_views.items():
+            registrations.setdefault((registration_id, binding), candidate)
+        return list(registrations.values())
+
     def _select_candidates(
         self,
         candidates: Iterable[_CompiledCandidate],
@@ -9096,6 +9275,7 @@ class _Compiler:
         parent_precedence: bool = False,
         preference: ComponentPreference | None = None,
         provider_target: bool = False,
+        strict_candidates: dict[int, _ScalarCandidateDetails] | None = None,
         explanation_component: Component | None = None,
         fallback_candidates: Callable[[], list[_CompiledCandidate]] | None = None,
     ) -> list[_CompiledCandidate]:
@@ -9110,13 +9290,18 @@ class _Compiler:
         if preference is not None:
             self._subplan_unsafe_epoch += 1
         if not self._diagnostics:
-            return self._select_without_diagnostics(
+            matches = self._select_without_diagnostics(
                 candidates,
                 filter,
                 service_type=service_type,
                 parent_precedence=parent_precedence,
                 preference=preference,
                 fallback_candidates=fallback_candidates,
+            )
+            return (
+                self._effective_scalar_candidates(matches, strict_candidates)
+                if strict_candidates is not None and len(matches) > 1
+                else matches
             )
         considered = tuple(candidates)
         selected_candidates: list[_CompiledCandidate] = []
@@ -9247,8 +9432,26 @@ class _Compiler:
                 service_type=service_type,
                 subject=subject,
             )
+        if strict_candidates is not None and len(selected_candidates) > 1:
+            finalists = self._effective_scalar_candidates(selected_candidates, strict_candidates)
+            finalist_occurrences = {candidate.component.occurrence_id for candidate in finalists}
+            decisions = []
+            for candidate, decision in zip(selected_candidates, selected, strict=True):
+                if candidate.component.occurrence_id not in finalist_occurrences:
+                    code = "shadowed-selection"
+                    reason = "This occurrence adds no distinct candidate in the winning declaration layer and tier"
+                elif len(finalists) > 1:
+                    code = "ambiguous-selection"
+                    reason = "Multiple candidates are equally eligible for this scalar argument"
+                else:
+                    decisions.append(decision)
+                    continue
+                rejected.append(
+                    replace(decision, outcome=DecisionOutcome.rejected, reason_codes=(code,), reason=reason)
+                )
+            selected_candidates, selected = finalists, decisions
         # Only the final surviving set can justify LIFO or provider ambiguity.
-        if precedence_applied or preferences_applied:
+        if selected and (precedence_applied or preferences_applied):
             decisions = []
             for candidate, decision in zip(selected_candidates, selected, strict=True):
                 if provider_target and len(selected_candidates) > 1:
@@ -9301,6 +9504,7 @@ class _Compiler:
                 parent_precedence=parent_precedence,
                 preference=preference,
                 provider_target=provider_target,
+                strict_candidates=strict_candidates,
                 explanation_component=explanation_component,
             )
             fallback_explanation = cast(list[CompilationExplanation], self.decision_history).pop()
@@ -11241,12 +11445,21 @@ class _Compiler:
                 dependency.service_type,
             )
 
-        candidates = self._compile_candidates(dependency.service_type, parent, dependency.name)
+        strict_candidates: dict[int, _ScalarCandidateDetails] | None = (
+            {} if isinstance(policy, _SelectArgument) and policy.require_one else None
+        )
+        candidates = self._compile_candidates(
+            dependency.service_type, parent, dependency.name, strict_candidates=strict_candidates
+        )
         candidates = self._select_candidates(
             candidates,
             dependency.settings.filter,
             fallback_candidates=lambda: self._compile_candidates(
-                dependency.service_type, parent, dependency.name, fallback_only=True
+                dependency.service_type,
+                parent,
+                dependency.name,
+                fallback_only=True,
+                strict_candidates=strict_candidates,
             ),
             service_type=dependency.service_type,
             subject=(
@@ -11256,8 +11469,17 @@ class _Compiler:
             ),
             parent_precedence=True,
             preference=policy.prefer if isinstance(policy, _SelectArgument) else None,
+            strict_candidates=strict_candidates,
         )
         if candidates:
+            if strict_candidates is not None and len(candidates) > 1:
+                raise ContainerBuildError(
+                    f"Argument {dependency.name!r} of {self._qualified_name(parent.implementation)} requires "
+                    f"one registration for {self._qualified_name(dependency.service_type)}, "
+                    f"but {len(candidates)} candidates compete in the winning layer and tier",
+                    code="ambiguous-selection",
+                    path=self._current_path(dependency.service_type),
+                )
             if _analysis_active() and len(candidates) > 1:
                 path = self._current_path(dependency.service_type)
                 self._record_issue(

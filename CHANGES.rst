@@ -1,6 +1,10 @@
 Unreleased
 ----------
 
+    Add ``select(..., require_one=True)`` for scalar arguments. Build and
+    verification report ``ambiguous-selection`` when two or more candidates
+    remain tied in the winning declaration layer and tier.
+
 
 2.1.0
 -----

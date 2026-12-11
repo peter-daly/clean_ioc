@@ -229,6 +229,23 @@ def test_numeric_then_consumer_then_registration_order(precedence, winner):
     assert type(container.resolve(Client).policy) is winner
 
 
+def test_strict_argument_explains_which_fallback_wins_after_preferences():
+    builder = ContainerBuilder()
+    inherited = builder.register_fallback(Policy, A)
+    composition = builder.retain_composition()
+    with builder.build() as parent:
+        child = ScopeBuilder(parent, composition=composition)
+        local = child.register_fallback(Policy, B)
+        child.register(Client, arguments={"policy": select(prefer=prefer(cf.all_components), require_one=True)})
+        with child.verify() as report:
+            assert report.is_valid
+            explanation = dependency_explanation(report)
+            assert [item.component_id for item in explanation.selected] == [local]
+            assert [(item.component_id, item.reason_codes) for item in explanation.rejected] == [
+                (inherited, ("shadowed-selection",))
+            ]
+
+
 def test_filter_and_default_name_constraints_cannot_be_undone():
     container = build_pair(consumer=prefer(explode), filter=cf.implementation_type_is(A)).build()
     assert type(container.resolve(Client).policy) is A
