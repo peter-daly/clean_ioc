@@ -6,7 +6,7 @@ import inspect
 import types
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import replace
-from functools import wraps
+from functools import update_wrapper
 from typing import Any, cast
 
 from . import _plans
@@ -760,7 +760,6 @@ def _unreachable_component_issues(graph: CompiledGraph) -> tuple[BuildIssue, ...
 def _analysis_root_selection(plan, service_type, selection_filter, *, origin, collection, records=None):
     failed = False
 
-    @wraps(selection_filter)
     def checked(component):
         nonlocal failed
         if failed:
@@ -788,6 +787,10 @@ def _analysis_root_selection(plan, service_type, selection_filter, *, origin, co
                 origin=origin,
             )
             return False
+
+    # Preserve the diagnostic module when the filter has no __module__.
+    checked.__module__ = _container.__name__
+    update_wrapper(checked, selection_filter)
 
     explanation, selected = _recorded_root_selection(
         plan,
