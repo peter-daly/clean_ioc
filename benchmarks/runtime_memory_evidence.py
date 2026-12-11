@@ -35,10 +35,14 @@ def main():
         if records is None:
             raise AssertionError("Runtime graph was not frozen")
         container_path = Path(container.__file__)
-        compiler_path = Path(inspect.getfile(container._Compiler))
         source_hashes = {"container_sha256": hashlib.sha256(container_path.read_bytes()).hexdigest()}
-        if compiler_path != container_path:
-            source_hashes["compiler_sha256"] = hashlib.sha256(compiler_path.read_bytes()).hexdigest()
+        for key, definition in (
+            ("compiler_sha256", container._Compiler),
+            ("preparation_sha256", container._prepare_compilation),
+        ):
+            path = Path(inspect.getfile(definition))
+            if path != container_path:
+                source_hashes[key] = hashlib.sha256(path.read_bytes()).hexdigest()
         print(
             json.dumps(
                 {

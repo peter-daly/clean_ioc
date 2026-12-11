@@ -51,6 +51,13 @@ from ._plans import (
     _PlanSet,
     _RootPlan,
 )
+from ._preparation import (
+    _boundary_component,
+    _slot_declaration_error,
+    _source_registration_info,
+    _source_request_for_visibility,
+    _winning_patterns,
+)
 from ._service_targets import _ServiceTarget
 from .arguments import (
     INJECT,
@@ -96,7 +103,6 @@ from .container import (
     _analysis_factory_compatibility,
     _analysis_issue,
     _arguments_to_dependency_config,
-    _boundary_component,
     _build_error_code,
     _callable_activation,
     _CleanupOwnerDescriptor,
@@ -141,9 +147,6 @@ from .container import (
     _scalar_source_binding,
     _ScalarCandidateDetails,
     _ScopeStep,
-    _slot_declaration_error,
-    _source_registration_info,
-    _source_request_for_visibility,
     _specialized_component_id,
     _specialized_factory_dependencies,
     _specialized_fallback_dependencies,
@@ -151,7 +154,6 @@ from .container import (
     _unsupported_factory_type_parameters,
     _ValueStep,
     _verify_check,
-    _winning_patterns,
 )
 from .generic_utils import _same_generic_key, _typevars_in, constructor_type
 from .generic_utils import resolve_typevar_bindings as _resolve_factory_typevars
