@@ -82,6 +82,7 @@ from ._decorator_templates import (
     _TemplateSourceSelection,
 )
 from ._factory_validation import factory_result_compatibility
+from ._legacy_configuration import default_parameter_value_factory as default_parameter_value_factory
 from ._origins import _SYNTHETIC_ORIGIN as _SYNTHETIC_ORIGIN
 from ._origins import (
     _DeclarationOrigin,
@@ -120,12 +121,14 @@ from ._registration_templates import (
     _RegistrationTemplateSource,
 )
 from ._service_targets import _select_service_target as _select_service_target
+from .arguments import INJECT as INJECT
 from .arguments import (
     REMOVE,
     _DerivedArgument,
     _FixedArgument,
     _SelectArgument,
 )
+from .arguments import ParameterContext as ParameterContext
 from .boundaries import BoundaryAlias, Expose, Use
 from .compilation_budget import CompilationBudget, _BudgetState, _BudgetStop
 from .compilation_profile import CompilationProfiler, safe_definition
@@ -170,6 +173,7 @@ from .provider_maps import ProviderMapGroup
 from .providers import AsyncManagedProvider, AsyncProvider, ManagedProvider, Provider
 from .selection_census import DefinitionReference
 from .sentinels import Undefined, _Undefined
+from .service_groups import DerivedServices as DerivedServices
 from .service_groups import ServiceGroup
 from .tooling import (
     BuildIssue,
@@ -203,6 +207,9 @@ from .tooling import (
 from .tooling import (
     ParameterExplanation as ParameterExplanation,
 )
+from .tooling import PartialEdge as PartialEdge
+from .tooling import PartialNode as PartialNode
+from .tooling import PreferenceStageDecision as PreferenceStageDecision
 from .tooling import SourceLocation as SourceLocation
 from .tooling import (
     TemplateDecision as TemplateDecision,

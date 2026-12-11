@@ -256,13 +256,13 @@ def source_provenance():
     files = (
         "clean_ioc/components.py",
         "clean_ioc/container.py",
-        "clean_ioc/_compiler.py",
-        "clean_ioc/_plans.py",
         "clean_ioc/tooling.py",
         "clean_ioc/selection_census.py",
         "benchmarks/graph_memory_fixture.py",
         "benchmarks/graph_memory_evidence.py",
     )
+    optional_files = ("clean_ioc/_compiler.py", "clean_ioc/_plans.py")
+    files += tuple(name for name in optional_files if Path(name).is_file())
     return {
         "revision": subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),  # noqa: S603,S607
         "local_changes": subprocess.check_output(["git", "status", "--short"], text=True),  # noqa: S603,S607
