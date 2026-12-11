@@ -6,7 +6,7 @@ import weakref
 from collections.abc import Mapping
 from dataclasses import fields
 from pathlib import Path
-from typing import Generic, TypeVar
+from typing import Callable, Generic, Iterable, TypeVar, get_type_hints
 
 import pytest
 
@@ -215,6 +215,15 @@ def test_analysis_keeps_original_source_and_target_decisions_without_callback_re
         assert calls == before
     for component, before in snapshots:
         assert facts(component) == before
+
+
+def test_blueprint_declaration_type_hints_resolve():
+    layer_hints = get_type_hints(compiler._Layer)
+    assert layer_hints["registration_origins"] == dict[str, compiler._Origin]
+    assert layer_hints["warmup_declarations"] == tuple[tuple[WarmupPlan, compiler._Source | None], ...]
+
+    rule_hints = get_type_hints(compiler._ValidationRuleDefinition)
+    assert rule_hints["rule"] == Callable[[compiler.ValidationContext], Iterable[compiler.BuildIssue]]
 
 
 def test_provenance_uses_declaration_directory_and_line_after_cwd_changes(monkeypatch, tmp_path):
