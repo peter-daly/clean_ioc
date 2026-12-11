@@ -256,6 +256,7 @@ def source_provenance():
     files = (
         "clean_ioc/components.py",
         "clean_ioc/container.py",
+        "clean_ioc/_plans.py",
         "clean_ioc/tooling.py",
         "clean_ioc/selection_census.py",
         "benchmarks/graph_memory_fixture.py",

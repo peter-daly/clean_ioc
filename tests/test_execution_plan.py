@@ -5,7 +5,7 @@ import weakref
 from collections.abc import Mapping
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import fields
-from typing import Generic, TypeVar
+from typing import Generic, TypeVar, get_type_hints
 
 import pytest
 
@@ -25,6 +25,7 @@ from clean_ioc import (
     VerificationRuntimeUnavailableError,
     WarmupPlan,
     WarmupTarget,
+    _plans,
 )
 from tests.verification_helpers import present
 
@@ -58,7 +59,8 @@ def test_ordinary_build_does_not_construct_rich_plan_graph_report_or_finalize(mo
         source.add_validation_rule(forbid)
     for cls in (compiler._PlanSet, compiler.CompiledGraph, compiler.VerificationReport):
         monkeypatch.setattr(cls, "__init__", forbid)
-    for name in ("_finalize_plan", "_compile_with_report", "_graph_roots", "_census_inventory"):
+    monkeypatch.setattr(_plans, "_graph_roots", forbid)
+    for name in ("_finalize_plan", "_compile_with_report", "_census_inventory"):
         monkeypatch.setattr(compiler, name, forbid)
     with source.build(profile=CompilationProfiler() if profile else None) as runtime:
         assert type(runtime._plan) is compiler._ExecutionPlan
@@ -69,6 +71,12 @@ def test_ordinary_build_does_not_construct_rich_plan_graph_report_or_finalize(mo
         assert not {"compiled_graph", "build_report", "_blueprint", "validation_rules", "root_candidates"} & {
             field.name for field in fields(runtime._plan)
         }
+
+
+def test_plan_type_hints_resolve():
+    assert get_type_hints(_plans._RootPlan)["step"] is compiler._Step
+    assert get_type_hints(_plans._ExecutionPlan)["required_container_slots"] == tuple[compiler._SlotInput, ...]
+    assert get_type_hints(_plans._PlanSet)["compiled_graph"] == compiler.CompiledGraph | None
 
 
 def test_selected_catalogue_includes_private_map_decorator_and_deferred_targets():
