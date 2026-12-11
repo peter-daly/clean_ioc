@@ -40,6 +40,7 @@ from ._blueprint import (
     _SlotDefinition,
     _VisibilityTarget,
 )
+from ._compiler_evidence import _render_partial_attempt
 from ._decorator_templates import _GeneratedDecoratorDefinition
 from ._legacy_configuration import default_parameter_value_factory
 from ._origins import _Origin, _synthetic_origin
@@ -173,15 +174,12 @@ from .tooling import (
     GenericBindingExplanation,
     IssueSeverity,
     ParameterExplanation,
-    PartialEdge,
-    PartialNode,
     PartialState,
     PreferenceStageDecision,
     TemplateDecision,
     _CandidateRecord,
     _DecoratorExplanation,
     _DiagnosticNames,
-    _issue_path_name,
     _RemappedDecoratorExplanation,
 )
 
@@ -485,274 +483,19 @@ class _Compiler:
                 witness_path=path,
                 boundary=self._area,
             )
-        """Copy only safe structural draft data while it is still available."""
-        limit = 500
-        records = self.graph._records if self.graph._records is not None else self.graph._drafts
-        drafts = sorted(records.values(), key=lambda draft: draft.occurrence_id)
-        truncated = (
-            len(drafts) > limit
-            or len(self._partial_edges) > limit
-            or len(self._partial_candidates) > limit
-            or self._partial_truncated
-        )
-        drafts = drafts[:limit]
-        labels = {
-            draft.occurrence_id: _issue_path_name(cast(Component, draft), self._qualified_name) for draft in drafts
-        }
-        node_items = [
-            PartialNode(
-                str(draft.occurrence_id),
-                labels[draft.occurrence_id],
-                PartialState.complete,
-                draft.kind.value,
-                draft.lifespan,
-            )
-            for draft in drafts
-        ]
-        # Validation rules describe semantic paths, while a partial graph uses
-        # attempt-local occurrence ids.  Retain the full ancestry for every
-        # captured occurrence so an issue for a shared service cannot be
-        # attached to the first node with the same leaf label.
-        drafts_by_occurrence = {draft.occurrence_id: draft for draft in drafts}
-        traversal_parents: dict[int, list[int]] = defaultdict(list)
-        for draft in drafts:
-            if draft.parent_id is not None and draft.kind not in (
-                ComponentKind.decorator,
-                ComponentKind.pre_configuration,
-            ):
-                traversal_parents[draft.occurrence_id].append(draft.parent_id)
-            # Decorators and pre-configurations deliberately retain their own
-            # compilation parent, but GraphVisit presents them under the
-            # component that owns the pipeline.  Use that same traversal edge
-            # for validation paths rather than their draft allocation parent.
-            for child_id in (*draft.pre_configuration_ids, *draft.decorator_ids):
-                traversal_parents[child_id].append(draft.occurrence_id)
-        semantic_paths: dict[int, tuple[tuple[str, ...], ...]] = {}
-
-        def semantic_paths_for(
-            occurrence_id: int, ancestors: frozenset[int] = frozenset()
-        ) -> tuple[tuple[str, ...], ...]:
-            if occurrence_id in ancestors or occurrence_id not in drafts_by_occurrence:
-                return ()
-            cached = semantic_paths.get(occurrence_id)
-            if cached is not None:
-                return cached
-            draft = drafts_by_occurrence[occurrence_id]
-            parents = tuple(dict.fromkeys(traversal_parents.get(occurrence_id, ())))
-            label = labels[draft.occurrence_id]
-            if not parents:
-                result = ((label,),)
-            else:
-                result = tuple(
-                    dict.fromkeys(
-                        (*parent_path, label)
-                        for parent_id in parents
-                        for parent_path in semantic_paths_for(parent_id, ancestors | frozenset({occurrence_id}))
-                    )
-                )
-            semantic_paths[occurrence_id] = result
-            return result
-
-        path_index: dict[tuple[str, ...], list[str]] = {}
-        for draft in drafts:
-            for path in semantic_paths_for(draft.occurrence_id):
-                path_index.setdefault(path, []).append(str(draft.occurrence_id))
-        code = (
-            error.report.errors[0].code
-            if isinstance(error, ContainerBuildError) and error.report is not None and error.report.errors
-            else _build_error_code(error)
-        )
-        edges: list[PartialEdge] = []
-        edges_by_source = list(self._partial_edges[:limit])
-        # A completed graph has frozen dependency ids but no mutable edge log.
-        if not edges_by_source:
-            for draft in drafts:
-                edges_by_source.extend((draft.occurrence_id, "dependency", "", child) for child in draft.dependency_ids)
-        # Draft metadata carries non-parameter structural links too.  These are
-        # descriptive edges only and never turn into executable steps.
-        for draft in drafts:
-            if draft.parent_id is not None:
-                edges_by_source.append(
-                    (draft.parent_id, "contains", self._qualified_name(draft.service_type), draft.occurrence_id)
-                )
-            if draft.decorated_id is not None:
-                edges_by_source.append((draft.occurrence_id, "decorates", "", draft.decorated_id))
-            edges_by_source.extend((draft.occurrence_id, "decorator", "", child) for child in draft.decorator_ids)
-            edges_by_source.extend(
-                (draft.occurrence_id, "pre-configuration", "", child) for child in draft.pre_configuration_ids
-            )
-        for edge_index, (source, label, requested, target) in enumerate(edges_by_source[:limit]):
-            state = PartialState.complete if target is not None else PartialState.failed
-            target_id = None if target is None else str(target)
-            if target_id is None:
-                target_id = next((node.id for node in reversed(node_items) if node.label == requested), None)
-            if target_id is None:
-                if len(node_items) < limit:
-                    target_id = f"missing_{source}_{label}"
-                    node_items.append(PartialNode(target_id, requested, PartialState.failed))
-                else:
-                    # Keep the observed failed edge but never exceed the
-                    # documented node budget merely to invent its endpoint.
-                    truncated = True
-            back_reference = edge_index in self._partial_back_references
-            edges.append(
-                PartialEdge(
-                    str(source),
-                    target_id,
-                    label,
-                    PartialState.failed if back_reference else state,
-                    code if back_reference else (None if target is not None else code),
-                    back_reference=back_reference,
-                )
-            )
-        if isinstance(error, ContainerBuildError) and error.report is not None:
-            # Rule and finalization findings are linked to the matching
-            # structural occurrence when they provide a path; otherwise the
-            # declaration edge retains the issue without inventing a node.
-            for issue in error.report.errors:
-                if len(edges) >= limit:
-                    truncated = True
-                    break
-                requested_path = issue.path
-                if issue.root is not None and (not requested_path or requested_path[0] != issue.root):
-                    requested_path = (issue.root, *requested_path)
-                matches = path_index.get(requested_path, ()) if requested_path else ()
-                target = matches[0] if len(matches) == 1 else None
-                if target is None:
-                    if len(node_items) >= limit:
-                        truncated = True
-                        break
-                    if len(matches) > 1:
-                        issue_location = "ambiguous target"
-                    else:
-                        issue_location = "unanchored"
-                    target = f"issue_{len(node_items)}"
-                    node_items.append(
-                        PartialNode(
-                            target,
-                            f"Issue [{issue.code}] ({issue_location})",
-                            PartialState.failed,
-                            "issue",
-                            issue_code=issue.code,
-                        )
-                    )
-                edges.append(PartialEdge(None, target, "issue", PartialState.failed, issue.code))
-        for source, label, target_label, issue_code, back_reference in self._partial_declaration_edges[:limit]:
-            if len(node_items) >= limit or len(edges) >= limit:
-                truncated = True
-                break
-            target = f"declaration_{len(node_items)}"
-            node_items.append(
-                PartialNode(target, target_label, PartialState.failed, "declaration", issue_code=issue_code)
-            )
-            edges.append(
-                PartialEdge(
-                    None if source is None else str(source),
-                    target,
-                    label,
-                    PartialState.failed,
-                    issue_code,
-                    back_reference=back_reference,
-                )
-            )
-        # A draft which still owns an unresolved edge did not complete
-        # structural compilation.  Do not describe it as complete merely
-        # because allocation happened before descent.
-        failed_sources = {
-            edge.source for edge in edges if edge.state is PartialState.failed and edge.source is not None
-        }
-        node_items = [
-            replace(node, state=PartialState.failed, issue_code=node.issue_code or code)
-            if node.id in failed_sources and node.state is PartialState.complete
-            else node
-            for node in node_items
-        ]
-        seen_candidates: set[tuple[str, str]] = set()
-        candidates = list(self._partial_candidates)
-        for explanation in self.decision_history:
-            for decision in (*explanation.selected, *explanation.rejected):
-                state = (
-                    PartialState.complete if decision.outcome is not DecisionOutcome.rejected else PartialState.rejected
-                )
-                candidates.append(
-                    (
-                        explanation.subject,
-                        decision.component_id,
-                        state,
-                        decision.reason_codes[0] if decision.reason_codes else None,
-                    )
-                )
-        failed_keys = {
-            (subject, candidate) for subject, candidate, state, _ in candidates if state is PartialState.failed
-        }
-        for subject, candidate, state, issue_code in candidates[:limit]:
-            occurrence = next((draft for draft in drafts if draft.id == candidate), None)
-            required_nodes = 1 if occurrence is not None else 2
-            if len(node_items) + required_nodes > limit or len(edges) >= limit:
-                truncated = True
-                break
-            key = (subject, candidate)
-            if key in seen_candidates or (key in failed_keys and state is not PartialState.failed):
-                continue
-            seen_candidates.add(key)
-            # Registration ids are UUIDs and must not leak into a stable public
-            # artifact.  The attempt-local ordinal is deterministic because
-            # compiler decisions are retained in evaluation order.
-            node_id = f"candidate_{len(node_items)}"
-            implementation = (
-                self._qualified_name(occurrence.implementation)
-                if occurrence is not None
-                else self._partial_candidate_labels.get(candidate, subject)
-            )
-            node_items.append(
-                PartialNode(
-                    node_id,
-                    f"Candidate {len(seen_candidates)}: {implementation}",
-                    state,
-                    "candidate",
-                    issue_code=issue_code,
-                    declaration_ref=f"declaration:{len(seen_candidates)}:{subject}",
-                    occurrence_ref=None if occurrence is None else str(occurrence.occurrence_id),
-                )
-            )
-            if occurrence is None:
-                declaration_id = f"candidate_declaration_{len(node_items)}"
-                node_items.append(
-                    PartialNode(
-                        declaration_id,
-                        f"Declaration for {implementation}",
-                        PartialState.not_examined,
-                        "declaration",
-                        declaration_ref=f"declaration:{len(seen_candidates)}:{subject}",
-                    )
-                )
-                edges.append(PartialEdge(declaration_id, node_id, "candidate", state, issue_code))
-            else:
-                edges.append(PartialEdge(str(occurrence.occurrence_id), node_id, "candidate", state, issue_code))
-        # A failure before allocation remains explicit rather than inventing a component.
-        if not node_items or not edges:
-            path = error.path if isinstance(error, ContainerBuildError) else ()
-            edges.append(PartialEdge(None, None, " -> ".join(path) or "declaration", PartialState.failed, code))
-        if root is None and isinstance(error, ContainerBuildError) and error.path:
-            root = error.path[0]
-        path = error.path if isinstance(error, ContainerBuildError) else ()
-        witness_total = len(path)
-        witness_omitted = 0
-        if len(path) > 32:
-            omitted = len(path) - 32
-            witness_omitted = omitted
-            path = (*path[:16], f"… {omitted} path segments omitted", *path[-16:])
-            truncated = True
-        return CompilationAttempt(
-            root,
-            tuple(node_items),
-            tuple(edges),
-            code,
-            truncated,
-            path,
-            witness_total=witness_total,
-            witness_omitted=witness_omitted,
+        return _render_partial_attempt(
+            self.graph,
+            error,
+            root=root,
             boundary=self._area,
+            qualified_name=self._qualified_name,
+            partial_edges=self._partial_edges,
+            partial_back_references=self._partial_back_references,
+            partial_declaration_edges=self._partial_declaration_edges,
+            partial_candidates=self._partial_candidates,
+            partial_candidate_labels=self._partial_candidate_labels,
+            decision_history=self.decision_history,
+            partial_truncated=self._partial_truncated,
         )
 
     def partial_success_attempt(self, *, root: str) -> CompilationAttempt:

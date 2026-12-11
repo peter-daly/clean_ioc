@@ -263,6 +263,7 @@ def source_provenance():
     )
     optional_files = (
         "clean_ioc/_compiler.py",
+        "clean_ioc/_compiler_evidence.py",
         "clean_ioc/_plans.py",
         "clean_ioc/_preparation.py",
         "clean_ioc/_verification.py",

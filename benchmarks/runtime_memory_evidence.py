@@ -44,6 +44,9 @@ def main():
             path = Path(inspect.getfile(definition))
             if path != container_path:
                 source_hashes[key] = hashlib.sha256(path.read_bytes()).hexdigest()
+        evidence_path = container_path.with_name("_compiler_evidence.py")
+        if evidence_path.is_file():
+            source_hashes["compiler_evidence_sha256"] = hashlib.sha256(evidence_path.read_bytes()).hexdigest()
         print(
             json.dumps(
                 {
