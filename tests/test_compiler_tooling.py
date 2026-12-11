@@ -2662,6 +2662,36 @@ def test_partial_graph_links_graph_visit_pre_configuration_issue_to_its_occurren
     assert "physicalLocation" in raised_analysis.to_sarif()
 
 
+@pytest.mark.parametrize(
+    ("module", "label"),
+    [
+        ("missing", "clean_ioc.container.type.__call__"),
+        ("application_filters", "application_filters.accepts"),
+        (None, "accepts"),
+    ],
+)
+def test_entrypoint_filter_explanation_preserves_module_metadata(module, label):
+    class Service:
+        pass
+
+    def accepts(_):
+        return True
+
+    if module == "missing":
+        predicate = bool.__call__
+    else:
+        accepts.__qualname__ = "accepts"
+        setattr(accepts, "__module__", module)
+        predicate = accepts
+
+    builder = ContainerBuilder().set_provider_roots(())
+    builder.register(Service)
+    builder.mark_entrypoint(Service, filter=predicate)
+    with builder.verify() as analysis:
+        selected = present(analysis.graph).explain(Service, filter=predicate).selected
+        assert selected[0].reason == f"The entry-point filter {label} returned true"
+
+
 def test_explain_records_default_named_filtered_and_collection_selection_without_rerunning_filters():
     class Gateway:
         pass

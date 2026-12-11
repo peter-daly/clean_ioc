@@ -52,13 +52,13 @@ async def measure(mode: str, artifact: Path, routes: int, heap: bool):
         "before": _memory(False),
     }
     if mode == "load":
-        from clean_ioc import _legacy, container
+        from clean_ioc import _legacy, _plans, container
 
         container.ContainerBuilder.build = _forbid_compilation
         container.ScopeBuilder.build = _forbid_compilation
         container._Compiler.__init__ = _forbid_compilation
-        setattr(container, "_retain_runtime_graph", _forbid_compilation)
-        setattr(container, "_release_execution_composition", _forbid_compilation)
+        setattr(_plans, "_retain_runtime_graph", _forbid_compilation)
+        setattr(_plans, "_release_execution_composition", _forbid_compilation)
         _legacy._Registration.__init__ = _forbid_compilation
         setattr(_legacy, "_set_up_dependencies", _forbid_compilation)
     if heap:

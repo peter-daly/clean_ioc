@@ -9,7 +9,15 @@ import clean_ioc.component_filters as component_filters
 import clean_ioc.ext.asgi as asgi_extension
 import clean_ioc.ext.fastapi as fastapi_extension
 import clean_ioc.factories as factories
-from clean_ioc import ContainerBuilder, ScopeBuilder
+from clean_ioc import (
+    ContainerBuilder,
+    ScopeBuilder,
+    _legacy_configuration,
+    arguments,
+    container,
+    service_groups,
+    tooling,
+)
 
 
 @pytest.mark.parametrize(
@@ -96,6 +104,16 @@ def test_package_root_has_one_compiled_container_surface():
         "inject",
         "select",
     }.issubset(clean_ioc.__all__)
+
+
+def test_container_keeps_importable_names_used_by_compilation():
+    assert container.DerivedServices is service_groups.DerivedServices
+    assert container.INJECT is arguments.INJECT
+    assert container.ParameterContext is arguments.ParameterContext
+    assert container.PartialEdge is tooling.PartialEdge
+    assert container.PartialNode is tooling.PartialNode
+    assert container.PreferenceStageDecision is tooling.PreferenceStageDecision
+    assert container.default_parameter_value_factory is _legacy_configuration.default_parameter_value_factory
 
 
 def test_boundary_api_exposes_live_composition_without_legacy_installation_aliases():

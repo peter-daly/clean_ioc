@@ -301,6 +301,24 @@ class _TypeBindingError(ValueError):
     """An ambiguous or unresolved identity-based generic binding."""
 
 
+def _typevars_in(annotation: Any) -> tuple[TypeVar, ...]:
+    found: dict[str, TypeVar] = {}
+
+    def visit(value: Any) -> None:
+        if isinstance(value, TypeVar):
+            found.setdefault(value.__name__, value)
+            return
+        if isinstance(value, (list, tuple)):
+            for item in value:
+                visit(item)
+            return
+        for item in get_args(value):
+            visit(item)
+
+    visit(annotation)
+    return tuple(found.values())
+
+
 def _typevar_identities(annotation: Any) -> tuple[TypeVar, ...]:
     found: dict[TypeVar, None] = {}
 
