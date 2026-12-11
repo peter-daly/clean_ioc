@@ -242,7 +242,7 @@ def test_unavailable_cwd_does_not_prevent_declaration_or_build(monkeypatch):
     def unavailable():
         raise FileNotFoundError("directory was removed")
 
-    monkeypatch.setattr(compiler.os, "getcwd", unavailable)
+    monkeypatch.setattr(os, "getcwd", unavailable)
     source = ContainerBuilder().set_provider_roots(())
     identity = source.register(Resource)
     captured = source._registration_origins[identity]
