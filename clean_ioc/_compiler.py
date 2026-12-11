@@ -100,14 +100,11 @@ from .container import (
     ResolutionContext,
     Scope,
     _analysis_active,
-    _analysis_factory_compatibility,
-    _analysis_issue,
     _arguments_to_dependency_config,
     _build_error_code,
     _callable_activation,
     _CleanupOwnerDescriptor,
     _CollectionStep,
-    _compile_warmup_plans,
     _CompiledCandidate,
     _CompiledDecorator,
     _CompiledDependency,
@@ -153,7 +150,6 @@ from .container import (
     _Step,
     _unsupported_factory_type_parameters,
     _ValueStep,
-    _verify_check,
 )
 from .generic_utils import _same_generic_key, _typevars_in, constructor_type
 from .generic_utils import resolve_typevar_bindings as _resolve_factory_typevars
@@ -904,7 +900,7 @@ class _Compiler:
             None,
         )
         if singleton is not None and lifespan == legacy.Lifespan.scoped and not is_instance:
-            _analysis_issue(
+            _container._analysis_issue(
                 ContainerBuildError(
                     f"{_frame_description(singleton, self._qualified_name)} cannot retain scoped {label}",
                     code="captive-dependency",
@@ -921,7 +917,7 @@ class _Compiler:
             None,
         )
         if long_lived is not None and lifespan == legacy.Lifespan.per_resolution:
-            _analysis_issue(
+            _container._analysis_issue(
                 ContainerBuildError(
                     f"{_frame_description(long_lived, self._qualified_name)} cannot retain per-resolution {label}",
                     code="captive-dependency",
@@ -955,7 +951,7 @@ class _Compiler:
         )
         owner = next((frame for frame in reversed(self._retention_frames()) if frame.lifespan in forbidden), None)
         if owner is not None:
-            _analysis_issue(
+            _container._analysis_issue(
                 ContainerBuildError(
                     f"{_frame_description(owner, self._qualified_name)} cannot retain {lifespan} "
                     f"{self._qualified_name(service_type)}",
@@ -1351,7 +1347,7 @@ class _Compiler:
         architecture_roots = [(area, service, root) for service, plans in roots.items() for root in plans]
         analysis = _ANALYSIS_STATE.get()
         if analysis is not None and service_types is None and area is None:
-            execution = _compile_warmup_plans(execution, self._budget, blueprint=self.blueprint)
+            execution = _container._compile_warmup_plans(execution, self._budget, blueprint=self.blueprint)
             # Capture the primary emitted plan before inspection-only roots can fail.
             # The detached graph also prevents later inspection mutations leaking in.
             analysis.plan = _plans._project_execution_plan(execution, clone_graph=True)
@@ -1920,14 +1916,14 @@ class _Compiler:
                 if _analysis_active() and result_annotation is not inspect.Signature.empty:
                     result = _resolve_factory_typevars(result_annotation, bindings)
                     if _analysis_active() and (not patterns.equivalent(result, requested_service_type)):
-                        _analysis_issue(
+                        _container._analysis_issue(
                             ContainerBuildError(
                                 "Factory result annotation conflicts with its closed pattern service",
                                 code="pattern-incompatible-binding",
                             )
                         )
                     if _analysis_active():
-                        _verify_check(
+                        _container._verify_check(
                             patterns.factory_bindings,
                             registration.service_type,
                             requested_service_type,
@@ -1974,7 +1970,7 @@ class _Compiler:
             if self._capture_evidence:
                 cast(dict[str, tuple[Any, bool | None]], self._factory_result_types)[registration.id] = (
                     result_annotation,
-                    _analysis_factory_compatibility(result_annotation, registration.service_type)
+                    _container._analysis_factory_compatibility(result_annotation, registration.service_type)
                     if _analysis_active()
                     else None,
                 )
@@ -2008,7 +2004,7 @@ class _Compiler:
         if self._capture_evidence:
             cast(dict[str, tuple[Any, bool | None]], self._factory_result_types)[specialized.id] = (
                 result_annotation,
-                _analysis_factory_compatibility(result_annotation, specialized.service_type)
+                _container._analysis_factory_compatibility(result_annotation, specialized.service_type)
                 if _analysis_active()
                 else None,
             )
@@ -3597,10 +3593,14 @@ class _Compiler:
         if _analysis_active():
             for group in sorted(groups, key=lambda item: (item.name, self._qualified_name(item.service_type))):
                 if _analysis_active():
-                    _verify_check(self._select_service_target, group, registration, layer, requested_service_type)
+                    _container._verify_check(
+                        self._select_service_target, group, registration, layer, requested_service_type
+                    )
         map_definition = layer.provider_maps.get(registration.id)
         if _analysis_active():
-            _verify_check(_container._validate_dependency_names, registration.implementation, registration.dependencies)
+            _container._verify_check(
+                _container._validate_dependency_names, registration.implementation, registration.dependencies
+            )
         if registration.lifespan == legacy.Lifespan.singleton and layer.owner_token in self._anchored_owner_tokens:
             self._subplan_unsafe_epoch += 1
             anchored = self._anchored_singletons.get((registration.id, _runtime_type_key(requested_service_type)))
@@ -3672,7 +3672,7 @@ class _Compiler:
                     path=self._current_path(requested_service_type),
                 )
             if _analysis_active():
-                _verify_check(
+                _container._verify_check(
                     _container._validate_per_call_implementation, registration.implementation, contract_type, methods
                 )
             component, draft = self._draft(
@@ -3722,7 +3722,7 @@ class _Compiler:
                 raise RuntimeError("Per-call target did not compile to a registration step")
             for decorator in target_step.decorators:
                 if _analysis_active():
-                    _verify_check(
+                    _container._verify_check(
                         _container._validate_per_call_implementation,
                         decorator.source.implementation,
                         contract_type,
@@ -3731,7 +3731,7 @@ class _Compiler:
             if _analysis_active() and (
                 any(not asynchronous for _, _, asynchronous in methods) and not target_step.sync_supported
             ):
-                _analysis_issue(
+                _container._analysis_issue(
                     ContainerBuildError(
                         f"Per-call service {self._qualified_name(requested_service_type)} has synchronous methods "
                         "but its target requires asynchronous activation or cleanup",
@@ -3764,7 +3764,7 @@ class _Compiler:
             and registration.lifespan == legacy.Lifespan.singleton
             and layer.owner_token != anchored_owner.owner_token
         ):
-            _analysis_issue(
+            _container._analysis_issue(
                 ContainerBuildError(
                     f"{_frame_description(anchored_owner, self._qualified_name)} cannot retain overlay-owned singleton "
                     f"{registration.service_type}",
@@ -4084,7 +4084,7 @@ class _Compiler:
             provider_draft = cast(_ComponentDraft, self.graph.record(provider.occurrence_id))
             provider_draft.dependency_ids = (target_component.occurrence_id,)
             if _analysis_active() and (mode == "sync" and not candidate.step.sync_supported):
-                _analysis_issue(
+                _container._analysis_issue(
                     ContainerBuildError(
                         "Synchronous provider map target requires AsyncProvider",
                         code="provider-requires-async",
@@ -4094,7 +4094,7 @@ class _Compiler:
             if _analysis_active() and capturing_singleton is not None:
                 forbidden = self._provider_forbidden_path(target_component)
                 if _analysis_active() and (forbidden is not None):
-                    _analysis_issue(
+                    _container._analysis_issue(
                         ContainerBuildError(
                             "Singleton cannot retain a provider map whose target reaches scoped state",
                             code="provider-captive-scope",
@@ -4566,7 +4566,7 @@ class _Compiler:
                 )
             component, step = candidates[0].component, candidates[0].step
             if _analysis_active() and (not request.resolve_async and not step.sync_supported):
-                _analysis_issue(
+                _container._analysis_issue(
                     ContainerBuildError(
                         f"Synchronous factory {self._qualified_name(implementation)} cannot resolve async "
                         f"component {request.service_type!r}",
@@ -4835,7 +4835,7 @@ class _Compiler:
                 mode == "sync"
                 and (not target_step.sync_supported or (managed and _managed_async_cleanup(target_component)))
             ):
-                _analysis_issue(
+                _container._analysis_issue(
                     ContainerBuildError(
                         f"Synchronous {'ManagedProvider' if managed else 'Provider'} target {target!r} "
                         f"requires asynchronous "
@@ -4849,7 +4849,7 @@ class _Compiler:
                 forbidden = self._provider_forbidden_path(target_component)
                 if forbidden is not None:
                     forbidden_target = forbidden[-1]
-                    _analysis_issue(
+                    _container._analysis_issue(
                         ContainerBuildError(
                             f"{_frame_description(capturing_singleton, self._qualified_name)} cannot retain a provider "
                             f"whose target "
@@ -4889,7 +4889,7 @@ class _Compiler:
             self._subplan_unsafe_epoch += 1
         if provider is not None:
             if _analysis_active() and isinstance(policy, _DerivedArgument):
-                _analysis_issue(
+                _container._analysis_issue(
                     ContainerBuildError(
                         "Provider arguments require injection or an explicit supplied handle, "
                         "not a derived value policy",
@@ -5255,7 +5255,7 @@ class _Compiler:
                 None,
             )
             if _analysis_active() and singleton is not None and slot.scope == "scoped":
-                _analysis_issue(
+                _container._analysis_issue(
                     ContainerBuildError(
                         f"{_frame_description(singleton, self._qualified_name)} cannot retain scoped value "
                         f"from scope slot {slot.description}",
@@ -5457,7 +5457,9 @@ class _Compiler:
                     cast(Any, _arguments_to_dependency_config(definition.arguments)),
                 )
                 if _analysis_active():
-                    _verify_check(_container._validate_dependency_names, definition.configuration_fn, dependencies)
+                    _container._verify_check(
+                        _container._validate_dependency_names, definition.configuration_fn, dependencies
+                    )
             except MemoryError:
                 raise
             except (TypeError, ValueError, NameError) as error:

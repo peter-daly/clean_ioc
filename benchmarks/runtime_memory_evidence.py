@@ -39,6 +39,7 @@ def main():
         for key, definition in (
             ("compiler_sha256", container._Compiler),
             ("preparation_sha256", container._prepare_compilation),
+            ("verification_sha256", container._compile_with_report),
         ):
             path = Path(inspect.getfile(definition))
             if path != container_path:

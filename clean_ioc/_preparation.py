@@ -69,7 +69,6 @@ from .container import (
     _EXPANDING_TEMPLATE_OWNERS,
     ContainerBuildError,
     _analysis_active,
-    _analysis_issue,
     _CompilationInputs,
     _CompiledPreConfiguration,
     _component_lifespan,
@@ -83,7 +82,6 @@ from .container import (
     _safe_error_message,
     _TemplateExpansionReentryError,
     _unsupported_factory_type_parameters,
-    _verify_check,
     _warmup_build_error,
 )
 from .generic_utils import _typevars_in, constructor_type
@@ -164,7 +162,7 @@ def _normalize_layer_aliases(layer: _Layer) -> _Layer:
                             path=(qualified_name(canonical_service),),
                         )
                     if _analysis_active() and registration.lifespan != legacy.Lifespan.transient:
-                        _analysis_issue(
+                        _container._analysis_issue(
                             ContainerBuildError(
                                 "Provider map policy requires transient lifespan",
                                 code="provider-map-invalid-declaration",
@@ -181,7 +179,7 @@ def _normalize_layer_aliases(layer: _Layer) -> _Layer:
                 registration._generic_mapping = None
                 _normalize_dependency_aliases(registration.dependencies)
                 if _analysis_active():
-                    _verify_check(
+                    _container._verify_check(
                         _container._validate_service_groups,
                         canonical_service,
                         layer.service_groups.get(registration.id, ()),
@@ -194,7 +192,7 @@ def _normalize_layer_aliases(layer: _Layer) -> _Layer:
                         if _analysis_active() and (
                             not _service_definition_matches(canonical_service, _composition_type(group.service_type))
                         ):
-                            _analysis_issue(
+                            _container._analysis_issue(
                                 ContainerBuildError(
                                     "Registration service is incompatible with its provider map contribution group",
                                     code="provider-map-group-incompatible",
@@ -769,7 +767,7 @@ def _prepare_boundary_visibility(
         ):
             raise TypeError("BoundaryAlias tags must be a tuple of Tag values")
         if _analysis_active() and not _BOUNDARY_NAME.fullmatch(boundary.name):
-            _analysis_issue(
+            _container._analysis_issue(
                 ContainerBuildError("Invalid boundary name style", code="boundary-invalid-name", path=(boundary.name,))
             )
         for exposure in boundary.exposes:
@@ -778,7 +776,7 @@ def _prepare_boundary_visibility(
             source_variables = patterns.variables(exposure.service_type)
             public_variables = patterns.variables(exposure.alias.service_type)
             if _analysis_active() and (len(source_variables) != len(public_variables)):
-                _analysis_issue(
+                _container._analysis_issue(
                     ContainerBuildError(
                         "BoundaryAlias generic variables must map one-to-one between source and public services",
                         code="boundary-alias-incompatible",
@@ -795,7 +793,7 @@ def _prepare_boundary_visibility(
     )
     cycle = _container._boundary_cycle(blueprint.boundaries) if _analysis_active() else None
     if _analysis_active() and (cycle is not None):
-        _analysis_issue(
+        _container._analysis_issue(
             ContainerBuildError(
                 f"Boundary use cycle: {' -> '.join(cycle)}",
                 code="boundary-use-cycle",
@@ -909,7 +907,7 @@ def _prepare_boundary_visibility(
                 )
             if public_identity in public_identities:
                 if _analysis_active():
-                    _analysis_issue(
+                    _container._analysis_issue(
                         ContainerBuildError(
                             "Duplicate exposure of the same component",
                             code="boundary-expose-duplicate",
@@ -1078,7 +1076,7 @@ def _prepare_boundary_visibility(
                 target.slot_binding,
             )
             if key in selected_keys:
-                _analysis_issue(
+                _container._analysis_issue(
                     ContainerBuildError(
                         f"Boundary {boundary.name!r} uses the same component more than once",
                         code="boundary-use-ambiguous",
@@ -1119,7 +1117,7 @@ def _prepare_boundary_visibility(
                     )
                     if any(_decorator_service_matches(target_type, target.service_type) for target in visible_targets):
                         label = "root" if area is None else f"boundary {area!r}"
-                        _analysis_issue(
+                        _container._analysis_issue(
                             ContainerBuildError(
                                 f"A decorator or pre-configuration in {label} "
                                 "targets only a component across a boundary",
@@ -1618,7 +1616,7 @@ def _check_registration_template_sources(blueprint: _Blueprint) -> None:
             )
         }
         if before != after:
-            _analysis_issue(
+            _container._analysis_issue(
                 ContainerBuildError(
                     "Registration template expansion changed source visibility",
                     code="template-source-visibility-changed",
@@ -1845,7 +1843,7 @@ def _check_template_boundary_visibility(
             expanded_normalized, build_args=build_args, compilation_inputs=compilation_inputs
         )
     except ContainerBuildError as error:
-        _analysis_issue(
+        _container._analysis_issue(
             ContainerBuildError(
                 f"Template expansion invalidated boundary visibility: {_safe_error_message(error)}",
                 code="template-visibility-cycle",
@@ -1863,7 +1861,7 @@ def _check_template_boundary_visibility(
     )
     missing = tuple(name for name in initial if checked.boundary(name) is None)
     if _analysis_active() and (changed or missing):
-        _analysis_issue(
+        _container._analysis_issue(
             ContainerBuildError(
                 "Template expansion changed boundary visibility",
                 code="template-visibility-cycle",
@@ -2032,7 +2030,7 @@ def _prepare_compilation(
                 compilation_inputs=compilation_inputs,
             )
         if _analysis_active():
-            _verify_check(_container._check_registration_template_sources, blueprint)
+            _container._verify_check(_container._check_registration_template_sources, blueprint)
         if profile is None:
             expansion = _container._expand_decorator_templates(
                 blueprint,
