@@ -9,7 +9,9 @@ import typing
 from collections import defaultdict, deque
 from collections.abc import Callable, Hashable, Iterable, Mapping
 from dataclasses import dataclass, field, fields
-from typing import TYPE_CHECKING, Any, cast, get_args, get_origin
+from typing import Any, cast, get_args, get_origin
+
+import clean_ioc  # Resolve container-owned types when annotations are evaluated.
 
 from . import _legacy as legacy
 from . import registration_patterns as patterns
@@ -25,19 +27,19 @@ from .generic_utils import _typevars_in
 from .preferences import ComponentPreference
 from .provider_maps import ProviderMapGroup
 from .service_groups import ServiceGroup
+
+# ValidationRule contains a forward reference to ValidationContext.
+from .tooling import ValidationContext as ValidationContext
 from .tooling import ValidationRule
 from .type_aliases import normalize_type_alias
 from .warmup import WarmupPlan
-
-if TYPE_CHECKING:
-    from .container import _Origin, _Source
 
 
 @dataclass(frozen=True, slots=True)
 class _EntryPoint:
     service_type: Any
     filter: ComponentFilter
-    origin: _Origin
+    origin: clean_ioc.container._Origin
 
 
 @dataclass(frozen=True, slots=True)
@@ -52,7 +54,7 @@ class _DecoratorDefinition:
     when: ComponentFilter
     name: str | None
     tags: tuple[legacy.Tag, ...]
-    origin: _Origin
+    origin: clean_ioc.container._Origin
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,7 +66,7 @@ class _PreConfigurationDefinition:
     order: int
     when: ComponentFilter
     continue_on_failure: bool
-    origin: _Origin
+    origin: clean_ioc.container._Origin
 
 
 @dataclass(frozen=True, slots=True)
@@ -105,7 +107,7 @@ class _PreConfigurationState:
 @dataclass(frozen=True, slots=True)
 class _ValidationRuleDefinition:
     rule: ValidationRule
-    origin: _Origin
+    origin: clean_ioc.container._Origin
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,7 +137,7 @@ class _SlotInput:
 @dataclass(frozen=True, slots=True)
 class _SlotDefinition(_SlotInput):
     when: ComponentFilter | None
-    origin: _Origin
+    origin: clean_ioc.container._Origin
 
     def runtime_input(self) -> _SlotInput:
         return _SlotInput(self.service_type, self.scope, self.name, self.tags, self.binding)
@@ -152,7 +154,7 @@ class _Layer:
     registration_policies: Mapping[str, tuple[LifespanPolicy, ScopePolicy]]
     root_policies: Mapping[str, RootPolicy]
     candidate_when: Mapping[str, ComponentFilter]
-    registration_origins: dict[str, _Origin]
+    registration_origins: dict[str, clean_ioc.container._Origin]
     factory_ids: frozenset[str]
     factory_specializations: dict[str, object]
     decorators: tuple[_DecoratorDefinition, ...]
@@ -176,7 +178,7 @@ class _Layer:
     removed_registration_template_ids: frozenset[str] = frozenset()
     generated_registrations: Mapping[str, _GeneratedRegistration] = field(default_factory=dict)
     fallback_ids: frozenset[str] = frozenset()
-    warmup_declarations: tuple[tuple[WarmupPlan, _Source | None], ...] = ()
+    warmup_declarations: tuple[tuple[WarmupPlan, clean_ioc.container._Source | None], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
