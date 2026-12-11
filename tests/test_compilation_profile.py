@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import sys
 import types
+from contextlib import ExitStack
 from typing import Any, cast
+from unittest.mock import Mock
 
 import pytest
 from typing_extensions import TypeAliasType
@@ -16,8 +18,10 @@ from clean_ioc import (
     ContainerBuildError,
     DecoratorTemplate,
     DerivedServices,
+    RegistrationTemplate,
     ScopeBuilder,
 )
+from clean_ioc import container as compilation
 from clean_ioc.cli import main
 
 
@@ -170,6 +174,46 @@ def test_distinct_declarations_of_one_implementation_have_distinct_hotspots():
     assert {item.definition for item in hotspots} == {hotspots[0].definition}
     assert "PRIVATE-FIRST" not in profile.report().to_json()
     assert "PRIVATE-SECOND" not in profile.report().to_json()
+
+
+@pytest.mark.parametrize("profiled", [False, True])
+@pytest.mark.parametrize("verify", [False, True])
+def test_preparation_phase_hooks_receive_the_composition(monkeypatch, profiled, verify):
+    builder = ContainerBuilder()
+    source_id = builder.register(TemplateSource)
+    builder.register_registration_template(
+        for_each=TemplateSource,
+        template=lambda _: RegistrationTemplate(TemplateTarget),
+    )
+    builder.register_decorator_template(
+        for_each=TemplateSource,
+        template=lambda _: DecoratorTemplate(DerivedServices(TemplateTarget), TemplateWrapper),
+    )
+
+    registration = "_expand_registration_templates"
+    normalization = "_normalize_blueprint_aliases"
+    visibility = "_prepare_boundary_visibility"
+    decorator = "_expand_decorator_templates"
+    phases = Mock()
+    for name in (registration, normalization, visibility, decorator):
+        hook = Mock(wraps=getattr(compilation, name))
+        phases.attach_mock(hook, name)
+        monkeypatch.setattr(compilation, name, hook)
+
+    profile = CompilationProfiler() if profiled else None
+    with ExitStack() as stack:
+        if verify:
+            analysis = stack.enter_context(builder.verify(profile=profile))
+            runtime = stack.enter_context(analysis.create_runtime())
+        else:
+            runtime = stack.enter_context(builder.build(profile=profile))
+        assert isinstance(runtime.resolve(TemplateTarget), TemplateWrapper)
+
+    expected = [registration, normalization, visibility, normalization, visibility, decorator]
+    if verify:
+        expected.extend((normalization, visibility))
+    assert [call[0] for call in phases.mock_calls] == expected
+    assert all(call.args[0].registration_definition(source_id) for call in phases.mock_calls)
 
 
 def test_alias_failure_and_post_template_check_are_alias_phase_work():

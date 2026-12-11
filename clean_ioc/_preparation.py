@@ -20,8 +20,8 @@ from uuid import UUID, uuid5
 
 from . import _legacy as legacy
 
-# Builders and the compiler are used during preparation. Resolve their module
-# bindings at call time, alongside helpers patched through container.
+# Resolve builders and the compiler at call time. Preparation phase hooks
+# also use these bindings so evidence probes can wrap them through container.
 from . import container as _container
 from . import registration_patterns as patterns
 from ._blueprint import (
@@ -899,7 +899,7 @@ def _prepare_boundary_visibility(
             public_identity = (
                 target.service_type,
                 target.name,
-                tuple(sorted(target.tags, key=_tag_sort_key)),
+                tuple(sorted(target.tags, key=_container._tag_sort_key)),
             )
             if public_identity in public_identities and public_identities[public_identity] != target.registration_id:
                 raise ContainerBuildError(
@@ -1411,7 +1411,7 @@ def _expand_registration_templates(
         for layer in (*blueprint.layers, *(boundary.layer for boundary in blueprint.boundaries))
     ):
         return blueprint
-    definitions = _registration_template_definitions(blueprint)
+    definitions = _container._registration_template_definitions(blueprint)
     active = {definition.id: layer.owner_token for definition, layer, _ in definitions}
 
     def retain(layer: _Layer) -> _Layer:
@@ -1444,13 +1444,13 @@ def _expand_registration_templates(
             for boundary in blueprint.boundaries
         ),
     )
-    source_blueprint = _prepare_boundary_visibility(
-        _normalize_blueprint_aliases(source_blueprint),
+    source_blueprint = _container._prepare_boundary_visibility(
+        _container._normalize_blueprint_aliases(source_blueprint),
         build_args=inputs.get("build_args", _EMPTY_BUILD_ARGS),
         compilation_inputs=inputs,
         defer_missing=True,
     )
-    definitions = _registration_template_definitions(source_blueprint)
+    definitions = _container._registration_template_definitions(source_blueprint)
     layers = list(blueprint.layers)
     boundaries = {boundary.name: boundary for boundary in blueprint.boundaries}
     existing = {
@@ -1604,7 +1604,7 @@ def _expand_registration_templates(
 
 def _check_registration_template_sources(blueprint: _Blueprint) -> None:
     """Expansion must not change the visibility that determined its sources."""
-    for definition, _, area in _registration_template_definitions(blueprint):
+    for definition, _, area in _container._registration_template_definitions(blueprint):
         before = {item.source.id for item in blueprint.template_selections if item.template_id == definition.id}
         after = {
             registration.id
@@ -1654,7 +1654,7 @@ def _expand_decorator_templates(
     candidates: list[_GeneratedDecoratorDefinition] = []
     selections: Sequence[_TemplateSourceSelection] = [] if diagnostics or explain_metadata else ()
     try:
-        for definition, declaration_layer, area in _template_definitions(blueprint):
+        for definition, declaration_layer, area in _container._template_definitions(blueprint):
             key = definition.for_each
             if getattr(key, "__parameters__", ()) or _typevars_in(key):
                 raise ContainerBuildError(
@@ -1841,7 +1841,7 @@ def _check_template_boundary_visibility(
     """
     provenance = tuple(f"{item.declaration.id}:{item.source.id}" for item in candidates)
     try:
-        checked = _prepare_boundary_visibility(
+        checked = _container._prepare_boundary_visibility(
             expanded_normalized, build_args=build_args, compilation_inputs=compilation_inputs
         )
     except ContainerBuildError as error:
@@ -1999,40 +1999,42 @@ def _prepare_compilation(
     if analysis is not None:
         analysis.definitions = blueprint.validation_rules
         for error in _container._blueprint_alias_errors(blueprint):
-            analysis.issues.extend(_alias_error_report((error,)).issues)
+            analysis.issues.extend(_container._alias_error_report((error,)).issues)
     try:
         if any(layer.registration_templates for layer in (*blueprint.layers, *(b.layer for b in blueprint.boundaries))):
             blueprint = (
-                _expand_registration_templates(blueprint, compilation_inputs)
+                _container._expand_registration_templates(blueprint, compilation_inputs)
                 if profile is None
                 else profile.call(
                     "registration-template expansion",
                     "phase",
-                    _expand_registration_templates,
+                    _container._expand_registration_templates,
                     blueprint,
                     compilation_inputs,
                     profile=profile,
                 )
             )
         if profile is None:
-            blueprint = _normalize_blueprint_aliases(blueprint)
-            blueprint = _prepare_boundary_visibility(
+            blueprint = _container._normalize_blueprint_aliases(blueprint)
+            blueprint = _container._prepare_boundary_visibility(
                 blueprint, build_args=build_args, compilation_inputs=compilation_inputs
             )
         else:
-            blueprint = profile.call("alias and boundary preparation", "phase", _normalize_blueprint_aliases, blueprint)
+            blueprint = profile.call(
+                "alias and boundary preparation", "phase", _container._normalize_blueprint_aliases, blueprint
+            )
             blueprint = profile.call(
                 "alias and boundary preparation",
                 "phase",
-                _prepare_boundary_visibility,
+                _container._prepare_boundary_visibility,
                 blueprint,
                 build_args=build_args,
                 compilation_inputs=compilation_inputs,
             )
         if _analysis_active():
-            _verify_check(_check_registration_template_sources, blueprint)
+            _verify_check(_container._check_registration_template_sources, blueprint)
         if profile is None:
-            expansion = _expand_decorator_templates(
+            expansion = _container._expand_decorator_templates(
                 blueprint,
                 build_args=build_args,
                 anchored_singleton_steps=anchored_singleton_steps,
@@ -2048,7 +2050,7 @@ def _prepare_compilation(
             expansion = profile.call(
                 "decorator-template expansion",
                 "phase",
-                _expand_decorator_templates,
+                _container._expand_decorator_templates,
                 blueprint,
                 build_args=build_args,
                 anchored_singleton_steps=anchored_singleton_steps,
@@ -2069,9 +2071,9 @@ def _prepare_compilation(
         if expansion.candidates and _analysis_active():
 
             def check_expanded() -> _Blueprint:
-                return _check_template_boundary_visibility(
+                return _container._check_template_boundary_visibility(
                     blueprint,
-                    _normalize_blueprint_aliases(expanded),
+                    _container._normalize_blueprint_aliases(expanded),
                     build_args=build_args,
                     candidates=expansion.candidates,
                     compilation_inputs=compilation_inputs,
@@ -2089,7 +2091,7 @@ def _prepare_compilation(
             raise ContainerBuildError(
                 "Type alias cannot be bound", code=error.code, path=(alias_label(error.alias),)
             ) from None
-        report = _alias_error_report((error,))
+        report = _container._alias_error_report((error,))
         census_definitions, census_ids = (
             _container._census_inventory(blueprint) if diagnostics else ((), types.MappingProxyType({}))
         )
