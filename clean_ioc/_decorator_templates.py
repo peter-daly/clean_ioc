@@ -14,7 +14,8 @@ from .service_groups import DerivedServices, ServiceGroup
 from .type_aliases import normalize_type_alias
 
 if TYPE_CHECKING:
-    from .container import _Blueprint, _Origin
+    from ._blueprint import _Blueprint
+    from ._origins import _Origin
 
 
 @dataclass(frozen=True, slots=True)

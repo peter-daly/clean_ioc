@@ -10,7 +10,6 @@ import copy
 import importlib
 import inspect
 import logging
-import os
 import pkgutil
 import re
 import threading
@@ -83,6 +82,17 @@ from ._decorator_templates import (
 )
 from ._factory_validation import factory_result_compatibility
 from ._legacy_configuration import default_parameter_value_factory
+from ._origins import _SYNTHETIC_ORIGIN as _SYNTHETIC_ORIGIN
+from ._origins import (
+    _DeclarationOrigin,
+    _Origin,
+    _origin_evidence,
+    _Source,
+    _source_evidence,
+    _source_reference,
+    _synthetic_origin,
+)
+from ._origins import _SourceReference as _SourceReference
 from ._registration_templates import (
     RegistrationTemplate,
     _GeneratedRegistration,
@@ -161,7 +171,6 @@ from .tooling import (
     PartialNode,
     PartialState,
     PreferenceStageDecision,
-    SourceLocation,
     TemplateDecision,
     TemplateSourceDecision,
     ValidationContext,
@@ -177,6 +186,7 @@ from .tooling import (
     _RemappedDecoratorExplanation,
     qualified_name,
 )
+from .tooling import SourceLocation as SourceLocation
 from .type_aliases import TypeAliasNormalizationError, alias_label, is_new_type, normalize_type_alias
 from .warmup import WarmupPlan, WarmupPlanInfo, WarmupReport, WarmupResult, WarmupTarget, WarmupTargetInfo
 
@@ -190,7 +200,6 @@ _EXPANDING_TEMPLATE_OWNERS: ContextVar[frozenset[str]] = ContextVar("template_ex
 _BUILD_INSPECTION_LIFETIME: ContextVar[_InspectionLifetime | None] = ContextVar(
     "build_inspection_lifetime", default=None
 )
-_PACKAGE_DIRECTORY = os.path.dirname(os.path.abspath(__file__))
 
 
 def _composition_type(value: Any) -> Any:
@@ -276,92 +285,6 @@ def _materialize_service_groups(groups: Iterable[ServiceGroup]) -> frozenset[Ser
     return frozenset(unique)
 
 
-@dataclass(frozen=True, slots=True)
-class _SourceReference:
-    """Declaration-time facts; no frame, formatted path or analysis object."""
-
-    module: str | None
-    symbol: str | None
-    filename: str
-    line: int
-    directory: str | None
-
-    def materialize(self) -> SourceLocation:
-        absolute = self.filename if self.directory is None else os.path.join(self.directory, self.filename)
-        try:
-            path = os.path.basename(absolute) if self.directory is None else os.path.relpath(absolute, self.directory)
-        except (OSError, ValueError):
-            path = os.path.basename(absolute)
-        if os.path.isabs(path):
-            path = os.path.basename(path)
-        return SourceLocation(self.module, self.symbol, path.replace(os.sep, "/"), self.line)
-
-
-@dataclass(frozen=True, slots=True)
-class _DeclarationOrigin:
-    kind: str
-    location: _SourceReference | None
-    layer: str
-    bundle_path: tuple[str, ...]
-    definition_id: str | None
-    boundary: str | None = None
-
-
-_Origin = DefinitionOrigin | _DeclarationOrigin
-_Source = SourceLocation | _SourceReference
-
-
-def _origin_evidence(origin: _Origin) -> DefinitionOrigin:
-    if isinstance(origin, DefinitionOrigin):
-        return origin
-    return DefinitionOrigin(
-        origin.kind,
-        _source_evidence(origin.location),
-        origin.layer,
-        origin.bundle_path,
-        origin.definition_id,
-        origin.boundary,
-    )
-
-
-def _source_evidence(source: _Source | None) -> SourceLocation | None:
-    return source.materialize() if isinstance(source, _SourceReference) else source
-
-
-def _source_reference() -> _SourceReference | None:
-    """Capture the original caller and working directory, never its live frame."""
-    frame = inspect.currentframe()
-    try:
-        frame = None if frame is None else frame.f_back
-        while frame is not None:
-            filename = frame.f_code.co_filename
-            if filename and not filename.startswith("<"):
-                # Most Python code filenames are absolute. Avoid normalizing every
-                # internal stack frame just to establish the package boundary.
-                try:
-                    absolute = filename if os.path.isabs(filename) else os.path.abspath(filename)
-                except (OSError, ValueError):
-                    absolute = filename
-                if not absolute.startswith(_PACKAGE_DIRECTORY + os.sep):
-                    module = frame.f_globals.get("__name__")
-                    symbol = getattr(frame.f_code, "co_qualname", frame.f_code.co_name)
-                    try:
-                        directory = os.getcwd()
-                    except (OSError, ValueError):
-                        directory = None
-                    return _SourceReference(
-                        module if isinstance(module, str) else None,
-                        symbol if isinstance(symbol, str) else None,
-                        filename,
-                        frame.f_lineno,
-                        directory,
-                    )
-            frame = frame.f_back
-    finally:
-        del frame
-    return None
-
-
 def _filter_description(filter: ComponentFilter) -> str:
     description = getattr(filter, "__clean_ioc_description__", None)
     if isinstance(description, str) and description:
@@ -371,13 +294,6 @@ def _filter_description(filter: ComponentFilter) -> str:
         return "<anonymous-filter>"
     module = getattr(filter, "__module__", None)
     return name if module in (None, "builtins") else f"{module}.{name}"
-
-
-def _synthetic_origin() -> _Origin:
-    return _SYNTHETIC_ORIGIN
-
-
-_SYNTHETIC_ORIGIN = _DeclarationOrigin("synthetic", None, "root", (), None)
 
 
 _LEGACY_LIFESPANS: dict[Lifespan, legacy.Lifespan] = {
@@ -962,10 +878,6 @@ _SCOPE_UNSET = object()
 _IMPLEMENTATION_TYPE_UNSET = object()
 
 
-def _registration_origin(registration_id: str, layer: _Layer) -> _Origin:
-    return layer.registration_origins.get(registration_id, _SYNTHETIC_ORIGIN)
-
-
 def _census_inventory(blueprint: _Blueprint) -> tuple[tuple[DefinitionReference, ...], Mapping[str, str]]:
     """Freeze declaration metadata without calling user objects or filters."""
 
@@ -1030,7 +942,7 @@ def _census_inventory(blueprint: _Blueprint) -> tuple[tuple[DefinitionReference,
                     registration.service_type,
                     implementation,
                     registration.name,
-                    _registration_origin(registration.id, layer),
+                    blueprint.registration_origin(registration.id, layer),
                     boundary=blueprint.registration_area(layer),
                 )
         for decorator in layer.decorators:
@@ -1111,7 +1023,7 @@ def _census_inventory(blueprint: _Blueprint) -> tuple[tuple[DefinitionReference,
             origin = blueprint.registration_definition(target.registration_id)
             if origin is None:
                 continue
-            source_origin = _registration_origin(target.registration_id, origin[1])
+            source_origin = blueprint.registration_origin(target.registration_id, origin[1])
             add(
                 f"boundary-alias:{boundary.name}:{index}",
                 "boundary-alias",
@@ -1602,7 +1514,7 @@ def _compiled_boundary_component(
         parent=None,
         argument=None,
         requested_service_type=service_type,
-        origin=_registration_origin(registration.id, layer),
+        origin=blueprint.registration_origin(registration.id, layer),
     )
     # A parent anchor may have first been published through a boundary alias.
     # Selection inspects the original definition before applying this contract's
@@ -6610,7 +6522,7 @@ class _Compiler:
                         if reason_code == "rejected-not-used"
                         else "The component is private because its defining boundary did not expose it"
                     ),
-                    _origin_evidence(_registration_origin(registration.id, layer)),
+                    _origin_evidence(self.blueprint.registration_origin(registration.id, layer)),
                 )
                 for registration, layer, reason_code in hidden_definitions
             )
@@ -6914,7 +6826,7 @@ class _Compiler:
             parent=None,
             argument=None,
             requested_service_type=requested_service_type,
-            origin=_registration_origin(source.id, layer),
+            origin=self.blueprint.registration_origin(source.id, layer),
         )
         # An anchored singleton can carry an exported alias in its frozen view.
         # Source filtering always observes the definition-side contract/metadata.
@@ -7671,7 +7583,7 @@ class _Compiler:
         if cached is not None:
             return cached
 
-        self._admit_preparation(requested_service_type, _registration_origin(registration.id, layer))
+        self._admit_preparation(requested_service_type, self.blueprint.registration_origin(registration.id, layer))
         is_pattern = registration.id in layer.pattern_ids
         dependency_annotations: tuple[tuple[str, Any, Any], ...] = ()
         result_annotation = inspect.Signature.empty
@@ -7764,7 +7676,7 @@ class _Compiler:
                 "specialization_materializations",
                 self._profile_phase,
                 path=self._current_path(requested_service_type),
-                origin=_registration_origin(registration.id, layer),
+                origin=self.blueprint.registration_origin(registration.id, layer),
                 compiler=self,
             )
         specialized = legacy._Registration(
@@ -7949,7 +7861,7 @@ class _Compiler:
                                 DecisionOutcome.rejected,
                                 (error.code or "pattern-invalid",),
                                 "The structural templates cannot select a unique supported specialization",
-                                _origin_evidence(_registration_origin(registration.id, layer)),
+                                _origin_evidence(self.blueprint.registration_origin(registration.id, layer)),
                             )
                             for registration, layer in available
                         ),
@@ -7977,7 +7889,7 @@ class _Compiler:
                         budget_state=self._budget,
                     ),
                     _ValueStep(None),
-                    _registration_origin(registration.id, layer),
+                    self.blueprint.registration_origin(registration.id, layer),
                     False,
                     (code,),
                     reason,
@@ -8158,7 +8070,7 @@ class _Compiler:
                 if provider_map_group in layer.contributions.get(registration.id, {})
             ]
         for registration_index, (source_registration, layer, visibility_target) in enumerate(registrations):
-            origin = _registration_origin(source_registration.id, layer)
+            origin = self.blueprint.registration_origin(source_registration.id, layer)
             consumer_area = self._area
             definition_area = self.blueprint.registration_area(layer)
             source_service_type = (
@@ -9992,7 +9904,7 @@ class _Compiler:
             if origin is None:
                 declaration = self.blueprint.registration_definition(source.id)
                 if declaration is not None:
-                    origin = _origin_evidence(_registration_origin(source.id, declaration[1]))
+                    origin = _origin_evidence(self.blueprint.registration_origin(source.id, declaration[1]))
         component, draft = self._draft(
             component_id=source.id,
             service_type=source.service_type,
@@ -13171,7 +13083,7 @@ def _registration_template_source(
             "registration-template expansion",
             depth=1,
             path=(safe_definition(registration.service_type),),
-            origin=_registration_origin(registration.id, layer),
+            origin=blueprint.registration_origin(registration.id, layer),
         )
     graph = _ComponentGraph()
     implementation_type = (

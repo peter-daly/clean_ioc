@@ -11,8 +11,6 @@ from collections.abc import Callable, Hashable, Iterable, Mapping
 from dataclasses import dataclass, field, fields
 from typing import Any, cast, get_args, get_origin
 
-import clean_ioc  # Resolve container-owned types when annotations are evaluated.
-
 from . import _legacy as legacy
 from . import registration_patterns as patterns
 from ._decorator_templates import (
@@ -20,6 +18,7 @@ from ._decorator_templates import (
     _GeneratedDecoratorDefinition,
     _TemplateSourceSelection,
 )
+from ._origins import _SYNTHETIC_ORIGIN, _Origin, _Source
 from ._registration_templates import _GeneratedRegistration, _RegistrationTemplateDefinition
 from .boundaries import Expose, Use
 from .components import Component, ComponentFilter, LifespanPolicy, RootPolicy, ScopePolicy
@@ -39,7 +38,7 @@ from .warmup import WarmupPlan
 class _EntryPoint:
     service_type: Any
     filter: ComponentFilter
-    origin: clean_ioc.container._Origin
+    origin: _Origin
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,7 +53,7 @@ class _DecoratorDefinition:
     when: ComponentFilter
     name: str | None
     tags: tuple[legacy.Tag, ...]
-    origin: clean_ioc.container._Origin
+    origin: _Origin
 
 
 @dataclass(frozen=True, slots=True)
@@ -66,7 +65,7 @@ class _PreConfigurationDefinition:
     order: int
     when: ComponentFilter
     continue_on_failure: bool
-    origin: clean_ioc.container._Origin
+    origin: _Origin
 
 
 @dataclass(frozen=True, slots=True)
@@ -107,7 +106,7 @@ class _PreConfigurationState:
 @dataclass(frozen=True, slots=True)
 class _ValidationRuleDefinition:
     rule: ValidationRule
-    origin: clean_ioc.container._Origin
+    origin: _Origin
 
 
 @dataclass(frozen=True, slots=True)
@@ -137,7 +136,7 @@ class _SlotInput:
 @dataclass(frozen=True, slots=True)
 class _SlotDefinition(_SlotInput):
     when: ComponentFilter | None
-    origin: clean_ioc.container._Origin
+    origin: _Origin
 
     def runtime_input(self) -> _SlotInput:
         return _SlotInput(self.service_type, self.scope, self.name, self.tags, self.binding)
@@ -154,7 +153,7 @@ class _Layer:
     registration_policies: Mapping[str, tuple[LifespanPolicy, ScopePolicy]]
     root_policies: Mapping[str, RootPolicy]
     candidate_when: Mapping[str, ComponentFilter]
-    registration_origins: dict[str, clean_ioc.container._Origin]
+    registration_origins: dict[str, _Origin]
     factory_ids: frozenset[str]
     factory_specializations: dict[str, object]
     decorators: tuple[_DecoratorDefinition, ...]
@@ -178,7 +177,7 @@ class _Layer:
     removed_registration_template_ids: frozenset[str] = frozenset()
     generated_registrations: Mapping[str, _GeneratedRegistration] = field(default_factory=dict)
     fallback_ids: frozenset[str] = frozenset()
-    warmup_declarations: tuple[tuple[WarmupPlan, clean_ioc.container._Source | None], ...] = ()
+    warmup_declarations: tuple[tuple[WarmupPlan, _Source | None], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -371,6 +370,9 @@ class _Blueprint:
         if area is None:
             return "selected-exposure", f"The component is exposed by boundary {definition_area!r}"
         return "selected-use", f"Boundary {area!r} explicitly uses the component from {definition_area or 'root'!r}"
+
+    def registration_origin(self, registration_id: str, layer: _Layer) -> _Origin:
+        return layer.registration_origins.get(registration_id, _SYNTHETIC_ORIGIN)
 
     @property
     def slot_inputs(self) -> tuple[_SlotInput, ...]:
