@@ -11,8 +11,8 @@ from uuid import uuid4
 
 from . import _legacy as legacy
 
-# The compiler and concrete steps still live together. Keep the module available
-# for runtime type hints and resolve its members only when traversing a plan.
+# Keep the module available for runtime type hints and resolve concrete step
+# types only when traversing a plan.
 from . import container as _container
 from ._blueprint import (
     _Blueprint,

@@ -15,7 +15,7 @@ import tracemalloc
 from pathlib import Path
 
 from benchmarks.graph_memory_fixture import build
-from clean_ioc import container
+from clean_ioc import _compiler, container
 
 
 def main():
@@ -39,6 +39,7 @@ def main():
                     "python": platform.python_version(),
                     "platform": platform.platform(),
                     "container_sha256": hashlib.sha256(Path(container.__file__).read_bytes()).hexdigest(),
+                    "compiler_sha256": hashlib.sha256(Path(_compiler.__file__).read_bytes()).hexdigest(),
                     "routes": arguments.routes,
                     "operation": arguments.operation,
                     "traced_retained_bytes": retained,
