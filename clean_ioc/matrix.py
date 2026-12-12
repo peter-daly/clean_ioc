@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 import json
 import re
+import warnings
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
@@ -155,8 +156,14 @@ def _require_valid(context: MatrixContext) -> Iterable[BuildIssue]:
 
 
 def require_valid_variants() -> MatrixPolicy:
-    """Implicitly enforced for every matrix; it cannot be disabled."""
+    """Deprecated. Variant validity is enforced automatically."""
 
+    warnings.warn(
+        "require_valid_variants() is deprecated. Variant validity is enforced automatically. "
+        "Remove this call from the matrix's policies.",
+        DeprecationWarning,
+        stacklevel=2,
+    )
     return _require_valid
 
 

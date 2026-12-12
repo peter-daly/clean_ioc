@@ -391,8 +391,9 @@ activation-free, preserve redaction, and leave workflow checkout/baseline manage
 
 `clean_ioc.matrix` checks named variants from fresh synchronous builder factories in declaration order. Every successful
 build runs validation-only rules once, captures redacted metadata, and closes its scope before cross-variant policies.
-Never share builders between variants or activate components. `require_valid_variants()` is implicit and cannot be
-disabled. `same_entrypoints()` compares marked requested types and selected names; `semantic_drift()` evaluates normal
+Never share builders between variants or activate components. Matrices enforce variant validity automatically.
+The `require_valid_variants()` helper is deprecated.
+`same_entrypoints()` compares marked requested types and selected names. `semantic_drift()` evaluates normal
 `DiffPolicy` rules against the named reference. An invalid reference emits one comparison-unavailable finding while
 later variants and custom policies still run. Matrix callback contexts contain detached manifests and reports with no
 private graph or runtime context. Normalize supplied value-node implementation types to declared dependency types before

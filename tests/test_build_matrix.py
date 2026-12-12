@@ -1,5 +1,6 @@
 import gc
 import json
+import linecache
 import weakref
 from dataclasses import FrozenInstanceError
 from importlib.metadata import PackageNotFoundError
@@ -393,14 +394,54 @@ def test_invalid_reference_has_one_comparison_finding_and_custom_policies_still_
     assert report.variants[0].fingerprint is not None and report.variants[1].fingerprint is None
 
 
-def test_cannot_disable_validity_or_duplicate_the_implicit_policy():
-    report = matrix(
-        BuildVariant("production", builder),
-        BuildVariant("broken", broken_builder),
-        policies=(require_valid_variants(), require_valid_variants()),
-    ).check()
-    assert not report.is_valid
-    assert [issue.code for issue in report.issues] == ["matrix-build-failed"]
+def test_require_valid_variants_warns_at_the_caller_from_both_import_paths():
+    from clean_ioc import require_valid_variants as public_helper
+
+    policies = []
+    for helper in (require_valid_variants, public_helper):
+        with pytest.warns(
+            DeprecationWarning, match=r"Variant validity is enforced automatically\. Remove this call"
+        ) as recorded:
+            policies.append(helper())
+        (warning,) = recorded
+        assert Path(warning.filename) == Path(__file__)
+        assert linecache.getline(warning.filename, warning.lineno).strip() == "policies.append(helper())"
+    assert policies[0] is policies[1]
+
+
+@pytest.mark.parametrize(
+    ("extra_variants", "findings", "exit_code"),
+    [
+        ((BuildVariant("staging", builder),), [], 0),
+        (
+            (BuildVariant("broken", broken_builder), BuildVariant("staging", lambda: builder(entrypoint=False))),
+            [("matrix-build-failed", "broken"), ("matrix-entrypoint-drift", "staging")],
+            1,
+        ),
+        (
+            (BuildVariant("unconfigured", cast(Any, lambda: None)), BuildVariant("broken", broken_builder)),
+            [("matrix-build-failed", "unconfigured"), ("matrix-build-failed", "broken")],
+            2,
+        ),
+    ],
+)
+def test_deprecated_validity_policy_preserves_matrix_results(extra_variants, findings, exit_code, recwarn):
+    variants = (BuildVariant("production", builder), *extra_variants)
+    comparison = same_entrypoints()
+    baseline = matrix(*variants, policies=(comparison,)).check()
+    assert baseline.is_valid is (exit_code == 0)
+    assert baseline.exit_code == exit_code
+    assert [(issue.code, issue.root) for issue in baseline.issues] == findings
+    assert all(issue.severity is IssueSeverity.error for issue in baseline.issues)
+
+    with pytest.warns(DeprecationWarning):
+        explicit = require_valid_variants()
+        repeated = require_valid_variants()
+    for policies in ((explicit, comparison), (explicit, comparison, repeated)):
+        report = matrix(*variants, policies=policies).check()
+        assert report.to_dict() == baseline.to_dict()
+        assert report.exit_code == baseline.exit_code
+    assert not recwarn
 
 
 def test_semantic_drift_rejects_risky_replacements_and_allows_explicit_exceptions(validator):
