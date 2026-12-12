@@ -1,6 +1,10 @@
 Unreleased
 ----------
 
+
+2.2.0
+-----
+
     Add ``select(..., require_one=True)`` for scalar arguments. Build and
     verification report ``ambiguous-selection`` when two or more candidates
     remain tied in the winning declaration layer and tier.
@@ -12,6 +16,11 @@ Unreleased
     validity automatically. Replace
     ``policies=(require_valid_variants(), same_entrypoints())`` with
     ``policies=(same_entrypoints(),)`` and remove the unused helper import.
+
+    Generate build matrix SARIF output on demand.
+
+    Remove the private V1 resolver. Builders, compilation, factory activation
+    and resource cleanup now use the V2 implementation.
 
 
 2.1.0
