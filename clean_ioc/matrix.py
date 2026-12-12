@@ -10,9 +10,9 @@ from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, Callable, Iterable, Mapping, TypeAlias
 
+from . import sarif
 from .compilation_budget import CompilationBudget
 from .container import ContainerBuilder, ContainerBuildError, ScopeBuilder, _valid_build_issue
-from .sarif import _location, _unique_source
 from .tooling import (
     BuildIssue,
     CompiledGraph,
@@ -21,6 +21,7 @@ from .tooling import (
     GraphManifest,
     IssueSeverity,
     VerificationReport,
+    _InspectionLifetime,
     qualified_name,
 )
 
@@ -38,10 +39,27 @@ __all__ = [
 
 _NAME = re.compile(r"[A-Za-z0-9_.-]+", re.ASCII)
 _CONFIGURATION_CODES = frozenset({"matrix-factory-error", "matrix-reused-builder"})
+_Location: TypeAlias = tuple[str, sarif._Source | None]
+_UNKNOWN_GRAPH = object()
 
 
 def _issue(code: str, message: str, *, variant: str | None = None, path: tuple[str, ...] = ()) -> BuildIssue:
     return BuildIssue(code, IssueSeverity.error, message, root=variant, path=path)
+
+
+def _redact_validation_issue(issue: BuildIssue) -> BuildIssue:
+    if issue.code == "validation-rule-error":
+        return replace(issue, message="A validation callback failed.")
+    return issue
+
+
+def _detach_issue(issue: BuildIssue) -> BuildIssue:
+    identity = issue._graph_identity
+    # Inspection lifetimes reference graphs weakly and still guard attribution
+    # if callers supply a graph to the detached verification report.
+    if identity is not None and type(identity) is not _InspectionLifetime:
+        identity = _UNKNOWN_GRAPH
+    return replace(issue, _occurrence_path=(), _origin=None, _graph_identity=identity)
 
 
 def _synchronous(callback: Any) -> bool:
@@ -190,7 +208,7 @@ def _policy_issues(policy: MatrixPolicy, context: MatrixContext) -> Iterable[Bui
         for issue in result:
             if not _valid_build_issue(issue):
                 raise TypeError
-            yield replace(issue, _occurrence_path=())
+            yield _detach_issue(issue)
     except Exception:
         yield _issue("matrix-policy-error", "Matrix policy failed or returned malformed findings.")
 
@@ -200,8 +218,8 @@ class MatrixReport:
     variants: tuple[VariantReport, ...]
     issues: tuple[BuildIssue, ...] = ()
     reference: str = ""
-    _sarif: tuple[str, ...] = field(default=(), repr=False, compare=False)
-    _locations: Mapping[tuple[str, str], str] = field(default_factory=dict, repr=False, compare=False)
+    _sarif_facts: tuple[sarif._RunFacts, ...] = field(default=(), repr=False, compare=False)
+    _locations: Mapping[tuple[str, str], _Location] = field(default_factory=dict, repr=False, compare=False)
 
     @property
     def is_valid(self) -> bool:
@@ -245,27 +263,32 @@ class MatrixReport:
             lines.extend(f"- {issue.root + ': ' if issue.root else ''}{issue}" for issue in self.issues)
         return "\n".join(lines)
 
-    def to_sarif(self, *, indent: int | None = 2) -> str:
-        # Captured SARIF documents contain sources, never live graphs or inputs.
-        document = json.loads(VerificationReport(self.issues).to_sarif())
-        policy_run = document["runs"][0]
+    def _policy_run(self) -> dict[str, Any]:
+        policy_run = sarif._sarif_run(VerificationReport(self.issues), sarif._capture_run(self.issues, detach=True))
         policy_run["properties"]["reference"] = self.reference
         policy_run["properties"]["matrixPolicies"] = True
+        variant_names = {variant.name for variant in self.variants}
         for result, issue in zip(policy_run["results"], self.issues, strict=True):
-            if issue.root in {variant.name for variant in self.variants}:
+            if issue.root in variant_names:
                 result["properties"]["variant"] = issue.root
             if issue.root is not None and issue.path:
                 source = self._locations.get((issue.root, issue.path[0])) or self._locations.get(
                     (self.reference, issue.path[0])
                 )
                 if source is not None:
-                    location = json.loads(source)
+                    location = sarif._location(*source)
                     result["locations"] = [location]
                     result["codeFlows"][0]["threadFlows"][0]["locations"][0]["location"] = location
+        return policy_run
+
+    def to_sarif(self, *, indent: int | None = 2) -> str:
+        policy_run = self._policy_run() if self.issues or not self.variants else None
         runs: list[dict[str, Any]] = []
         for index, variant in enumerate(self.variants):
-            value = self._sarif[index] if index < len(self._sarif) else variant.build_report.to_sarif()
-            run = json.loads(value)["runs"][0]
+            if index < len(self._sarif_facts):
+                run = sarif._sarif_run(variant.build_report, self._sarif_facts[index])
+            else:
+                run = json.loads(variant.build_report.to_sarif())["runs"][0]
             run["properties"].update({"variant": variant.name, "reference": self.reference})
             run["properties"].pop("graphFingerprint", None)
             if variant.fingerprint is not None:
@@ -273,10 +296,9 @@ class MatrixReport:
             for result in run["results"]:
                 result["properties"]["variant"] = variant.name
             runs.append(run)
-        if self.issues or not runs:
+        if policy_run is not None:
             runs.append(policy_run)
-        document["runs"] = runs
-        return json.dumps(document, indent=indent, sort_keys=True)
+        return sarif._serialize_sarif(runs, indent=indent)
 
     def assert_valid(self) -> None:
         if not self.is_valid:
@@ -305,23 +327,14 @@ def _capture(
     name: str,
     report: VerificationReport,
     graph: CompiledGraph | None = None,
-) -> tuple[VariantReport, str, dict[str, str], str | None]:
-    # Ordinary validation callback errors may contain arbitrary exception text.
-    # Preserve their code and location with a fixed matrix-safe explanation.
-    report = replace(
-        report,
-        issues=tuple(
-            replace(issue, message="A validation callback failed.") if issue.code == "validation-rule-error" else issue
-            for issue in report.issues
-        ),
-    )
+) -> tuple[VariantReport, sarif._RunFacts, dict[str, _Location], str | None]:
+    # Preserve validation callback codes and locations with a matrix-safe message.
+    report = replace(report, issues=tuple(_redact_validation_issue(issue) for issue in report.issues))
     manifest = _redacted_manifest(graph) if graph is not None and report.is_valid else None
-    document = json.loads(report.to_sarif())
-    properties = document["runs"][0]["properties"]
-    properties.pop("graphFingerprint", None)
-    if manifest is not None:
-        properties["graphFingerprint"] = manifest.fingerprint
-    sarif = json.dumps(document, sort_keys=True)
+    # Resolve source links while occurrence identities and file paths are current.
+    sarif_facts = sarif._capture_run(
+        report.issues, graph=report.graph, explanations=report._explanations, evidence=report._evidence, detach=True
+    )
     entrypoints = (
         ()
         if graph is None
@@ -334,16 +347,11 @@ def _capture(
     )
     safe_report = replace(
         report,
-        issues=tuple(replace(issue, _occurrence_path=()) for issue in report.issues),
+        issues=tuple(_detach_issue(issue) for issue in report.issues),
         rule_outcomes=tuple(
             replace(
                 outcome,
-                issues=tuple(
-                    replace(issue, message="A validation callback failed.", _occurrence_path=())
-                    if issue.code == "validation-rule-error"
-                    else replace(issue, _occurrence_path=())
-                    for issue in outcome.issues
-                ),
+                issues=tuple(_detach_issue(_redact_validation_issue(issue)) for issue in outcome.issues),
             )
             for outcome in report.rule_outcomes
         ),
@@ -352,16 +360,19 @@ def _capture(
         _explanations=(),
         _evidence=(),
     )
-    locations: dict[str, str] = {}
+    locations: dict[str, _Location] = {}
     if graph is not None:
         for path, component in graph._component_paths(all_roots=False).items():
             explanation = graph._occurrence_explanations.get(component.occurrence_id)
             selected = () if explanation is None else explanation.selected
-            source = _unique_source(item.origin.location for item in selected if item.component_id == component.id)
-            locations[path] = json.dumps(_location(qualified_name(component.service_type), source), sort_keys=True)
+            source = sarif._unique_source(
+                item.origin.location for item in selected if item.component_id == component.id
+            )
+            label = str.__str__(qualified_name(component.service_type))
+            locations[path] = label, sarif._capture_source(source)
     return (
         VariantReport(name, safe_report, None if manifest is None else manifest.fingerprint, entrypoints=entrypoints),
-        sarif,
+        sarif_facts,
         locations,
         None if manifest is None else manifest.to_json(indent=None),
     )
@@ -370,7 +381,7 @@ def _capture(
 def _build_variant(
     variant: BuildVariant,
     used: list[ContainerBuilder | ScopeBuilder],
-) -> tuple[VariantReport, str, dict[str, str], str | None]:
+) -> tuple[VariantReport, sarif._RunFacts, dict[str, _Location], str | None]:
     try:
         builder = variant.builder_factory()
         if inspect.iscoroutine(builder):
@@ -436,12 +447,12 @@ class BuildMatrix:
         used: list[ContainerBuilder | ScopeBuilder] = []
         variants: list[VariantReport] = []
         manifests: dict[str, str] = {}
-        sources: dict[tuple[str, str], str] = {}
-        sarif: list[str] = []
+        sources: dict[tuple[str, str], _Location] = {}
+        sarif_facts: list[sarif._RunFacts] = []
         for variant in self.variants:
-            result, document, locations, manifest = _build_variant(variant, used)
+            result, facts, locations, manifest = _build_variant(variant, used)
             variants.append(result)
-            sarif.append(document)
+            sarif_facts.append(facts)
             sources.update({(variant.name, path): value for path, value in locations.items()})
             if manifest is not None:
                 manifests[variant.name] = manifest
@@ -479,4 +490,4 @@ class BuildMatrix:
             # retrieved snapshot cannot alter other policies or the final report.
             policy_context = replace(context, variants=deepcopy(records))
             issues.extend(_policy_issues(policy, policy_context))
-        return MatrixReport(records, tuple(issues), self.reference, tuple(sarif), MappingProxyType(sources))
+        return MatrixReport(records, tuple(issues), self.reference, tuple(sarif_facts), MappingProxyType(sources))

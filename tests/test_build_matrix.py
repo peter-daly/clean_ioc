@@ -2,22 +2,26 @@ import gc
 import json
 import weakref
 from dataclasses import FrozenInstanceError
+from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 from typing import Any, cast
 
 import pytest
 from jsonschema import Draft4Validator
 
+import clean_ioc.sarif as sarif_module
 from clean_ioc import BuildIssue, ContainerBuilder, ContainerBuildError, IssueSeverity, build_arg
 from clean_ioc.cli import main
+from clean_ioc.compilation_budget import CompilationBudgetExhaustion
 from clean_ioc.matrix import (
     BuildMatrix,
     BuildVariant,
+    MatrixReport,
     require_valid_variants,
     same_entrypoints,
     semantic_drift,
 )
-from clean_ioc.tooling import ChangeAllowance, ChangeRisk, DiffPolicy, GraphChangeKind
+from clean_ioc.tooling import ChangeAllowance, ChangeRisk, DiffPolicy, GraphChangeKind, SourceLocation
 
 
 class Repository:
@@ -136,6 +140,44 @@ def test_each_check_uses_fresh_factories_and_stable_captured_reports(validator):
     assert first.assert_valid() is None
 
 
+@pytest.mark.parametrize("valid", [True, False])
+def test_sarif_renders_only_on_request_without_replaying_checks(monkeypatch, valid):
+    renders = []
+    calls = []
+    original = sarif_module._sarif_run
+
+    def render(report, sources):
+        renders.append(report)
+        return original(report, sources)
+
+    monkeypatch.setattr(sarif_module, "_sarif_run", render)
+
+    def create():
+        calls.append("factory")
+        return builder() if valid else broken_builder()
+
+    def policy(_):
+        calls.append("policy")
+        return ()
+
+    report = matrix(BuildVariant("production", create), policies=(policy,)).check()
+    assert report.is_valid is valid
+    assert json.loads(report.to_json())["valid"] is valid
+    assert report.to_text().startswith("Build matrix passed" if valid else "Build matrix failed")
+    if valid:
+        assert report.assert_valid() is None
+    assert renders == []
+
+    output = report.to_sarif()
+    assert renders
+    assert report.to_sarif() == output
+    if not valid:
+        with pytest.raises(AssertionError) as raised:
+            report.assert_valid()
+        assert str(raised.value) == output
+    assert calls == ["factory", "policy"]
+
+
 def test_runs_all_validation_rules_once_per_variant():
     calls = []
 
@@ -191,6 +233,145 @@ def test_aggregates_independent_build_failures_and_continues_later_variants(vali
     missing = [result for result in results(sarif(report, validator)) if result["ruleId"] == "missing-component"]
     assert {result["properties"]["variant"] for result in missing} == {"broken", "also-broken"}
     assert all(result["locations"][0].get("physicalLocation") for result in missing)
+
+
+def test_sarif_preserves_checkout_relative_sources_when_rendered_from_another_directory(
+    monkeypatch, tmp_path, validator
+):
+    alternate = tmp_path / "alternate"
+    alternate.mkdir()
+    source = SourceLocation(None, None, str(tmp_path / "registration #.py"), 12)
+    monkeypatch.setattr("clean_ioc.container._source_reference", lambda: source)
+    monkeypatch.chdir(tmp_path)
+    report = matrix(BuildVariant("production", broken_builder)).check()
+
+    monkeypatch.chdir(alternate)
+    missing = next(result for result in results(sarif(report, validator)) if result["ruleId"] == "missing-component")
+    assert missing["locations"][0]["physicalLocation"] == {
+        "artifactLocation": {"uri": "registration%20%23.py"},
+        "region": {"startLine": 12},
+    }
+
+
+@pytest.mark.parametrize("captured_version", ["1.2.3", None])
+def test_sarif_preserves_variant_driver_versions_sampled_during_check(monkeypatch, captured_version):
+    current_version = captured_version
+
+    def version(_):
+        if current_version is None:
+            raise PackageNotFoundError("clean_ioc")
+        return current_version
+
+    def create_staging():
+        nonlocal current_version
+        current_version = "2.3.4"
+        return builder()
+
+    monkeypatch.setattr(sarif_module, "version", version)
+    report = matrix(BuildVariant("production", broken_builder), BuildVariant("staging", create_staging)).check()
+    current_version = "3.4.5"
+
+    production, staging, policies = (run["tool"]["driver"] for run in json.loads(report.to_sarif())["runs"])
+    if captured_version is None:
+        assert "version" not in production
+    else:
+        assert production["version"] == captured_version
+    assert staging["version"] == "2.3.4"
+    assert policies["version"] == current_version
+
+    manual = MatrixReport(report.variants, report.issues, report.reference)
+    assert all(run["tool"]["driver"]["version"] == current_version for run in json.loads(manual.to_sarif())["runs"])
+
+
+def test_sarif_driver_version_does_not_retain_metadata_objects(monkeypatch, validator):
+    class Version(str):
+        pass
+
+    def check():
+        value = Version("1.2.3")
+        with monkeypatch.context() as metadata:
+            metadata.setattr(sarif_module, "version", lambda _: value)
+            report = matrix(BuildVariant("production", builder)).check()
+        return report, weakref.ref(value)
+
+    report, value = check()
+    assert value() is None
+    assert sarif(report, validator)["runs"][0]["tool"]["driver"]["version"] == "1.2.3"
+
+
+def test_sarif_captures_custom_variant_messages_and_nested_budgets():
+    phase = "checking"
+    budget_export = {"usage": {"steps": ["first"]}}
+
+    class DynamicIssue(BuildIssue):
+        def __str__(self):
+            return phase
+
+    class DynamicBudget(CompilationBudgetExhaustion):
+        def to_dict(self):
+            return budget_export
+
+    budget = DynamicBudget("graph_occurrences", 1, 1, 2, "wiring", ())
+
+    def create():
+        created = builder()
+        created.add_validation_rule(
+            lambda _: (DynamicIssue("variant-warning", IssueSeverity.warning, "Advisory", budget=budget),)
+        )
+        return created
+
+    def policy(_):
+        return (DynamicIssue("policy-warning", IssueSeverity.warning, "Advisory", budget=budget),)
+
+    report = matrix(BuildVariant("production", create), policies=(policy,)).check()
+    assert report.is_valid
+    phase = "rendering"
+    budget_export["usage"]["steps"].append("second")
+
+    variant, policy_result = results(json.loads(report.to_sarif()))
+    assert variant["ruleId"] == "variant-warning"
+    assert variant["message"]["text"] == "checking"
+    assert variant["properties"]["compilationBudget"] == {"usage": {"steps": ["first"]}}
+    assert policy_result["ruleId"] == "policy-warning"
+    assert policy_result["message"]["text"] == "rendering"
+    assert policy_result["properties"]["compilationBudget"] == budget_export
+
+
+def test_detached_variant_report_links_only_to_the_original_graph(validator):
+    original_graphs = []
+
+    class TrackedBuilder(ContainerBuilder):
+        def verify(self, **kwargs):
+            analysis = super().verify(**kwargs)
+            original_graphs.append(analysis.graph)
+            return analysis
+
+    def create():
+        created = TrackedBuilder()
+        created.register(Repository)
+        created.add_validation_rule(
+            lambda context: (next(context.graph.walk()).issue("advisory", "Finding", severity=IssueSeverity.warning),)
+        )
+        return created
+
+    report = matrix(BuildVariant("production", create)).check()
+    captured = results(sarif(report, validator))[0]
+    original = original_graphs[0]
+    assert original is not None
+    detached = report.variants[0].build_report
+    original_result = results(json.loads(detached.to_sarif(graph=original)))[0]
+    assert original_result["locations"] == captured["locations"]
+    assert original_result["codeFlows"] == captured["codeFlows"]
+    uri = original_result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+    assert uri == "tests/test_build_matrix.py"
+
+    other_builder = ContainerBuilder()
+    other_builder.register(Repository)
+    with other_builder.verify() as unrelated:
+        foreign_result = results(json.loads(detached.to_sarif(graph=unrelated.graph)))[0]
+    assert "physicalLocation" not in foreign_result["locations"][0]
+    walk = foreign_result["codeFlows"][0]["threadFlows"][0]["locations"]
+    assert all("physicalLocation" not in step["location"] for step in walk)
 
 
 def test_invalid_reference_has_one_comparison_finding_and_custom_policies_still_run():
@@ -606,10 +787,6 @@ def test_inputs_values_types_counts_and_input_hashes_are_absent_from_all_reports
             assert forbidden not in value
     document = sarif(report, validator)
     assert all(run["properties"]["graphFingerprint"] == report.variants[0].fingerprint for run in document["runs"])
-    assert all(
-        json.loads(captured)["runs"][0]["properties"]["graphFingerprint"] == report.variants[0].fingerprint
-        for captured in report._sarif
-    )
 
 
 def test_validation_callback_errors_are_redacted_but_keep_their_code():
@@ -628,24 +805,89 @@ def test_validation_callback_errors_are_redacted_but_keep_their_code():
         assert "private-key" not in value and "private-value" not in value
 
 
-def test_matrix_reports_do_not_retain_runtime_containers(validator):
+def test_matrix_reports_do_not_retain_runtime_graph_builder_or_inputs(validator):
     references = []
+
+    class PrivateInput:
+        pass
+
+    class Configured:
+        def __init__(self, value: object):
+            raise AssertionError("Must not activate")
 
     class TrackedBuilder(ContainerBuilder):
         def verify(self, **kwargs):
             scope = super().verify(**kwargs)
-            references.append(weakref.ref(scope))
+            assert scope.graph is not None and scope._runtime is not None
+            references.extend(weakref.ref(value) for value in (scope, scope.graph, scope._runtime))
             return scope
 
     def create():
         created = TrackedBuilder()
-        created.register(Repository)
+        references.append(weakref.ref(created))
+        created.register(Configured, arguments={"value": build_arg("private-key")})
+        created.add_validation_rule(
+            lambda context: (next(context.graph.walk()).issue("advisory", "Finding", severity=IssueSeverity.warning),)
+        )
         return created
 
-    report = matrix(BuildVariant("production", create)).check()
+    def check():
+        value = PrivateInput()
+        references.append(weakref.ref(value))
+        return matrix(BuildVariant("production", create, {"private-key": value})).check()
+
+    report = check()
     gc.collect()
     assert all(reference() is None for reference in references)
     sarif(report, validator)
+
+
+def test_sarif_dependency_label_does_not_retain_supplied_input(validator):
+    class PrivateInput:
+        pass
+
+    class DependencyLabel(str):
+        private_input: PrivateInput
+
+    def check():
+        value = PrivateInput()
+        label = DependencyLabel("ConfiguredDependency")
+        label.private_input = value
+
+        class Dependency:
+            def __init__(self, value: object):
+                raise AssertionError("Must not activate")
+
+        class Root:
+            def __init__(self, dependency: Dependency):
+                raise AssertionError("Must not activate")
+
+        Dependency.__module__ = "builtins"
+        Dependency.__qualname__ = label
+
+        def create():
+            created = ContainerBuilder()
+            created.register(Dependency, root_policy="dependency_only", arguments={"value": build_arg("private-key")})
+            created.register(Root, root_policy="entrypoint")
+            return created
+
+        def policy(context):
+            manifest = context.manifest("production")
+            assert manifest is not None
+            path = manifest.to_dict()["roots"][0]["dependencies"][0]["path"]
+            return (context.issue("production", "advisory", "Finding", severity=IssueSeverity.warning, path=(path,)),)
+
+        report = matrix(BuildVariant("production", create, {"private-key": value}), policies=(policy,)).check()
+        # Release the declaration's reference before checking report ownership.
+        Dependency.__qualname__ = "ConfiguredDependency"
+        return report, weakref.ref(value)
+
+    report, value = check()
+    assert report.is_valid
+    gc.collect()
+    assert value() is None
+    result = results(sarif(report, validator))[0]
+    assert result["locations"][0]["logicalLocations"][0]["fullyQualifiedName"] == "ConfiguredDependency"
 
 
 def test_overlay_variants_close_the_overlay_and_leave_the_parent_open():
