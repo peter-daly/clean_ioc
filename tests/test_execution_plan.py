@@ -2,10 +2,10 @@
 
 import gc
 import weakref
-from collections.abc import Mapping
-from contextlib import asynccontextmanager, contextmanager
+from collections.abc import AsyncIterator, Iterator, Mapping
+from contextlib import AsyncExitStack, ExitStack, asynccontextmanager, contextmanager
 from dataclasses import fields
-from typing import Generic, TypeVar
+from typing import Generic, TypeVar, get_type_hints
 
 import pytest
 
@@ -17,14 +17,18 @@ from clean_ioc import (
     ContainerBuilder,
     ContainerBuildError,
     Expose,
+    Instrumentation,
     Provider,
     ProviderMapGroup,
+    ResolutionProfiler,
     ScopeBuilder,
     ScopeClosedError,
     Tag,
     VerificationRuntimeUnavailableError,
     WarmupPlan,
     WarmupTarget,
+    _activation,
+    _plans,
 )
 from tests.verification_helpers import present
 
@@ -49,6 +53,220 @@ def forbid(*args, **kwargs):
     raise AssertionError("An analysis owner or finalizer was constructed during execution")
 
 
+@pytest.mark.parametrize("operation", ["build", "verify"])
+def test_builders_declare_and_preview_before_creating_runtime_owners(monkeypatch, operation):
+    item = TypeVar("item")
+
+    class Handler(Generic[item]):
+        pass
+
+    class LeafHandler(Handler[Leaf]):
+        def __init__(self, label: str = ""):
+            self.label = label
+
+    class Endpoint:
+        def __init__(self, handler: Handler[Leaf]):
+            self.handler = handler
+
+    created_owners = []
+    init_owner = compiler._RuntimeOwner.__init__
+
+    def record_owner(owner):
+        init_owner(owner)
+        created_owners.append(owner)
+
+    monkeypatch.setattr(compiler._RuntimeOwner, "__init__", record_owner)
+
+    source = ContainerBuilder().set_provider_roots(())
+    composition = source.retain_composition()
+    leaf = Leaf()
+    leaf_id = source.register(Leaf, instance=leaf)
+    boundary = source.create_boundary("private", exposes=(Expose(Endpoint),))
+    endpoint_id = boundary.register(Endpoint)
+    boundary.register_subclasses(Handler)
+    handler_id = boundary.get_component_id(Handler[Leaf])
+    assert handler_id is not None
+    assert boundary.get_component_ids(LeafHandler) == [handler_id]
+    boundary.patch_component(Handler[Leaf], handler_id, arguments={"label": "patched"})
+    assert source.get_component_ids(Endpoint) == [endpoint_id]
+    assert not source.has_component(Handler[Leaf])
+    assert created_owners == []
+
+    with ExitStack() as stack:
+
+        def compile_runtime(builder):
+            if operation == "verify":
+                owner_count = len(created_owners)
+                report = stack.enter_context(builder.verify())
+                assert report.is_valid, report.to_text()
+                assert len(created_owners) == owner_count
+                return report.create_runtime()
+            return stack.enter_context(builder.build())
+
+        parent = compile_runtime(source)
+        assert {component.id for component in parent.components} == {leaf_id, endpoint_id}
+        assert {record.id for record in parent.selected_registrations} == {leaf_id, endpoint_id, handler_id}
+        handler = parent.resolve(Endpoint).handler
+        assert isinstance(handler, LeafHandler)
+        assert handler.label == "patched"
+        assert source._registration_store is boundary._registration_store is None
+
+        overlay = ScopeBuilder(parent, composition=composition).set_provider_roots(())
+        service_id = overlay.register(Service)
+        assert overlay.get_component_ids(Leaf) == [leaf_id]
+        assert created_owners == [parent]
+        child = compile_runtime(overlay)
+        assert created_owners == [parent, child]
+        assert {component.id for component in child.components} == {leaf_id, endpoint_id, service_id}
+        assert {record.id for record in child.selected_registrations} == {leaf_id, endpoint_id, handler_id, service_id}
+        assert child.resolve(Service).leaf is parent.resolve(Leaf) is leaf
+        inherited_handler = child.resolve(Endpoint).handler
+        assert isinstance(inherited_handler, LeafHandler)
+        assert inherited_handler.label == "patched"
+        assert overlay._registration_store is None
+
+
+@pytest.mark.parametrize("operation", ["build", "verify"])
+@pytest.mark.parametrize("observed", [False, True])
+@pytest.mark.parametrize("async_factories", [False, True])
+async def test_compiled_factory_strategies_activate_and_finalize_the_pipeline(
+    monkeypatch, operation, observed, async_factories
+):
+    events = []
+
+    class Dependency:
+        def __init__(self):
+            events.append("constructor")
+
+    class Value:
+        pass
+
+    class Product:
+        pass
+
+    def value() -> Value:
+        events.append("factory")
+        return Value()
+
+    async def async_value() -> Value:
+        return value()
+
+    def product(dependency: Dependency, supplied: Value) -> Iterator[Product]:
+        assert isinstance(dependency, Dependency)
+        assert isinstance(supplied, Value)
+        events.append("product enter")
+        yield Product()
+        events.append("product exit")
+
+    async def async_product(dependency: Dependency, supplied: Value) -> AsyncIterator[Product]:
+        with contextmanager(product)(dependency, supplied) as result:
+            yield result
+
+    def decorate(inner: Product) -> Iterator[Product]:
+        events.append("decorator enter")
+        yield inner
+        events.append("decorator exit")
+
+    async def async_decorate(inner: Product) -> AsyncIterator[Product]:
+        with contextmanager(decorate)(inner) as result:
+            yield result
+
+    @contextmanager
+    def configure() -> Iterator[None]:
+        events.append("configure enter")
+        yield
+        events.append("configure exit")
+
+    finalizer_contexts = []
+    add_finalizer = compiler._RuntimeResolutionContext.add_finalizer
+
+    def record_finalizer(context, owner, finalizer):
+        add_finalizer(context, owner, finalizer)
+        finalizer_contexts.append(context)
+
+    monkeypatch.setattr(compiler._RuntimeResolutionContext, "add_finalizer", record_finalizer)
+
+    source = ContainerBuilder().set_provider_roots(())
+    source.register(Dependency, lifespan="scoped")
+    source.register(Value, factory=async_value if async_factories else value, lifespan="scoped")
+    source.register(Product, factory=async_product if async_factories else product, lifespan="scoped")
+    source.register_decorator(
+        Product, asynccontextmanager(async_decorate) if async_factories else contextmanager(decorate)
+    )
+    source.pre_configure(Product, configure)
+    instrumentation = Instrumentation(ResolutionProfiler()) if observed else None
+
+    activation_events = ["configure enter", "constructor", "factory", "product enter", "decorator enter"]
+    async with AsyncExitStack() as stack:
+        if operation == "verify":
+            report = stack.enter_context(source.verify())
+            report.assert_valid()
+            runtime = report.create_runtime(instrumentation=instrumentation)
+        else:
+            runtime = source.build(instrumentation=instrumentation)
+        await stack.enter_async_context(runtime)
+        assert events == []
+        assert finalizer_contexts == []
+        step = runtime._plan.default_roots[Product].step
+        assert isinstance(step, compiler._RegistrationStep)
+        expected = _activation.AsyncGeneratorActivator if async_factories else _activation.GeneratorActivator
+        assert step.registration.activator_class is expected
+        assert step.decorators[0].source.activator_class is _activation.FactoryActivator
+        assert step.pre_configurations[0].activator_class is _activation.FactoryActivator
+
+        body_error = ValueError("scope body")
+        with pytest.raises(ValueError) as caught:
+            async with runtime.new_scope() as child:
+                if async_factories:
+                    with pytest.raises(RuntimeError, match="requires resolve_async"):
+                        child.resolve(Product)
+                    assert events == []
+                    resolved = await child.resolve_async(Product)
+                    assert await child.resolve_async(Product) is resolved
+                else:
+                    resolved = child.resolve(Product)
+                    assert child.resolve(Product) is resolved
+                assert isinstance(resolved, Product)
+                assert events == activation_events
+                configure_context, product_context, decorator_context = finalizer_contexts
+                assert configure_context is product_context is decorator_context
+                assert product_context.scope is child
+                assert not product_context.active
+                raise body_error
+        assert caught.value is body_error
+        assert events == [*activation_events, "decorator exit", "product exit"]
+    assert events == [*activation_events, "decorator exit", "product exit", "configure exit"]
+
+
+def test_declaration_order_and_lookup_keys_survive_inspection_and_build():
+    class Contract:
+        pass
+
+    class Implementation(Contract):
+        pass
+
+    source = ContainerBuilder().set_provider_roots(())
+    implementation_id = source.register(Contract, Implementation)
+    factory_id = source.register(Contract, factory=Implementation)
+    instance = Implementation()
+    instance_id = source.register(Contract, instance=instance)
+    assert source.get_component_ids(Contract) == [instance_id, factory_id, implementation_id]
+    assert source.get_component_ids(Implementation) == [implementation_id]
+    source.patch_component(Contract, implementation_id, tags=(Tag("source", "patched"),))
+
+    with source.build() as runtime:
+        assert runtime.resolve(Contract) is instance
+        assert runtime.resolve(Implementation) is not instance
+        assert [component.id for component in runtime.components if component.service_type is Contract] == [
+            instance_id,
+            factory_id,
+            implementation_id,
+        ]
+        implementation = next(component for component in runtime.components if component.service_type is Implementation)
+        assert implementation.id == implementation_id
+        assert implementation.tags == (Tag("source", "patched"),)
+
+
 @pytest.mark.parametrize("rules", [False, True])
 @pytest.mark.parametrize("profile", [False, True])
 def test_ordinary_build_does_not_construct_rich_plan_graph_report_or_finalize(monkeypatch, rules, profile):
@@ -58,7 +276,8 @@ def test_ordinary_build_does_not_construct_rich_plan_graph_report_or_finalize(mo
         source.add_validation_rule(forbid)
     for cls in (compiler._PlanSet, compiler.CompiledGraph, compiler.VerificationReport):
         monkeypatch.setattr(cls, "__init__", forbid)
-    for name in ("_finalize_plan", "_compile_with_report", "_graph_roots", "_census_inventory"):
+    monkeypatch.setattr(_plans, "_graph_roots", forbid)
+    for name in ("_finalize_plan", "_compile_with_report", "_census_inventory"):
         monkeypatch.setattr(compiler, name, forbid)
     with source.build(profile=CompilationProfiler() if profile else None) as runtime:
         assert type(runtime._plan) is compiler._ExecutionPlan
@@ -69,6 +288,12 @@ def test_ordinary_build_does_not_construct_rich_plan_graph_report_or_finalize(mo
         assert not {"compiled_graph", "build_report", "_blueprint", "validation_rules", "root_candidates"} & {
             field.name for field in fields(runtime._plan)
         }
+
+
+def test_plan_type_hints_resolve():
+    assert get_type_hints(_plans._RootPlan)["step"] is compiler._Step
+    assert get_type_hints(_plans._ExecutionPlan)["required_container_slots"] == tuple[compiler._SlotInput, ...]
+    assert get_type_hints(_plans._PlanSet)["compiled_graph"] == compiler.CompiledGraph | None
 
 
 def test_selected_catalogue_includes_private_map_decorator_and_deferred_targets():
@@ -287,8 +512,8 @@ def test_consumed_builder_and_retained_boundary_release_declaration_callbacks(op
         del result
     gc.collect()
     assert reference() is None
-    assert source._composition is None
-    assert boundary._composition is None
+    assert source._registration_store is None
+    assert boundary._registration_store is None
     assert source._boundaries == []
     with pytest.raises(BuilderAlreadyBuiltError):
         boundary.register(bytes)
@@ -336,7 +561,7 @@ def test_failed_admitted_build_releases_declarations_and_never_allocates_a_repor
     del caught
     gc.collect()
     assert reference() is None
-    assert source._composition is boundary._composition is None
+    assert source._registration_store is boundary._registration_store is None
     with pytest.raises(BuilderAlreadyBuiltError):
         source.verify()
 
@@ -479,7 +704,7 @@ def test_scope_failure_consumes_builder_and_retained_boundary_and_preserves_pare
         source.register(Broken)
         with pytest.raises(ContainerBuildError):
             source.build()
-        assert source._composition is boundary._composition is None
+        assert source._registration_store is boundary._registration_store is None
         with pytest.raises(BuilderAlreadyBuiltError):
             source.build()
         with pytest.raises(BuilderAlreadyBuiltError):
@@ -497,7 +722,7 @@ def test_caller_owned_component_snapshot_preserves_opaque_identity_and_relations
 
     source.register(Service, when=observe)
     with source.build() as runtime:
-        assert source._composition is None
+        assert source._registration_store is None
         for component in saved:
             dependency = component.dependencies[0]
             assert dependency.parent.occurrence_id == component.occurrence_id

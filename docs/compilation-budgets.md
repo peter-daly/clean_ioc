@@ -112,7 +112,8 @@ Budget limits and outcomes do not enter graph fingerprints.
 ## Matrix variants
 
 ```python
-from clean_ioc import BuildMatrix, BuildVariant, CompilationBudget, ContainerBuilder
+from clean_ioc import CompilationBudget, ContainerBuilder
+from clean_ioc.matrix import BuildMatrix, BuildVariant
 
 class Leaf:
     pass

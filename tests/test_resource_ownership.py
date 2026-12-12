@@ -368,6 +368,40 @@ def test_runtime_context_capture_has_specific_diagnostic(dependency, lifespan, c
     assert issue.path[-1].endswith(dependency.__name__)
 
 
+@pytest.mark.parametrize(
+    ("context_type", "lifespan", "code"),
+    [(ResolutionContext, "scoped", "captive-resolution-context"), (Scope, "singleton", "captive-runtime-scope")],
+)
+def test_runtime_context_matching_accepts_equal_annotation_types(context_type, lifespan, code):
+    class ContextAliasType(type):
+        def __eq__(cls, other):
+            return other is cls or other is context_type
+
+        def __hash__(cls):
+            return hash(context_type)
+
+    class ContextAlias(metaclass=ContextAliasType):
+        pass
+
+    class Service:
+        def __init__(self, context: ContextAlias):
+            self.context = context
+
+    builder = ContainerBuilder()
+    builder.register(Service, lifespan="transient")
+    with builder.build() as container, container.new_scope() as scope:
+        injected = scope.resolve(Service).context
+        if context_type is Scope:
+            assert injected is scope
+        else:
+            assert isinstance(injected, ResolutionContext)
+
+    builder = ContainerBuilder()
+    builder.register(Service, lifespan=lifespan)
+    with builder.verify() as report:
+        assert [issue.code for issue in report.errors] == [code]
+
+
 @pytest.mark.parametrize("edge", ("transient", "decorator", "collection", "pre_configuration"))
 def test_resolution_context_capture_is_transitively_validated_across_edges(edge):
     class ContextUser:

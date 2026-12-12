@@ -15,7 +15,7 @@ from .provider_maps import ProviderMapGroup
 from .service_groups import ServiceGroup
 
 if TYPE_CHECKING:
-    from .container import _Origin
+    from ._origins import _Origin
 
 
 @dataclass(frozen=True, slots=True)

@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from clean_ioc import CompilationProfiler
-from clean_ioc.container import _Step
+from clean_ioc.container import _RootPlan, _Step
 
 from . import bench_compiler_optimization as workloads
 
@@ -69,7 +69,7 @@ def executable_inventory(owner) -> dict:
             tuple_count += 1
             bytes_total += sys.getsizeof(value)
             pending.extend(value)
-        elif is_dataclass(value) and type(value).__module__ == "clean_ioc.container":
+        elif type(value) is _RootPlan or (is_dataclass(value) and type(value).__module__ == "clean_ioc.container"):
             bytes_total += sys.getsizeof(value)
             if isinstance(value, _Step):
                 counts[type(value).__name__] += 1

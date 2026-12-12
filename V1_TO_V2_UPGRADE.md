@@ -8,7 +8,7 @@ On Python 3.11 or newer, install v2 with `pip install "clean_ioc>=2,<3"`. For Fa
 
 V2 changes the container lifecycle: composition is mutable, but a runtime is immutable and fully compiled before application code starts.
 
-Clean IoC 2 does not ship the V1 container as a parallel public API. `clean_ioc.core`, registration filters, node filters, runtime dependency graphs, and compatibility method aliases are removed. Do not import private modules such as `clean_ioc._legacy`; they are temporary implementation details and may disappear without notice.
+Clean IoC 2 removes the V1 container, `clean_ioc.core`, registration filters, node filters, runtime dependency graphs, and compatibility method aliases. The private `_legacy` implementation has also been removed.
 
 ## Migration from 2.0.0rc5 verification
 

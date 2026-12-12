@@ -18,7 +18,7 @@ from dataclasses import fields, is_dataclass
 
 from clean_ioc import CompilationProfiler, ContainerBuilder
 from clean_ioc import component_filters as cf
-from clean_ioc.container import _RegistrationStep, _Step
+from clean_ioc.container import _RegistrationStep, _RootPlan, _Step
 
 
 def dependent(name, argument, annotation, base=object):
@@ -108,7 +108,7 @@ def retained_templates(owner):
         seen.add(id(value))
         if isinstance(value, tuple):
             pending.extend(value)
-        elif is_dataclass(value) and type(value).__module__ == "clean_ioc.container":
+        elif type(value) is _RootPlan or (is_dataclass(value) and type(value).__module__ == "clean_ioc.container"):
             registrations += isinstance(value, _RegistrationStep)
             steps += isinstance(value, _Step)
             pending.extend(getattr(value, item.name) for item in fields(value) if item.name in links)

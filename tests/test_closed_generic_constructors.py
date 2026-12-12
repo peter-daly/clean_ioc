@@ -5,7 +5,8 @@ from typing import Generic, TypeVar, cast, final
 
 import pytest
 
-from clean_ioc import ComponentActivation, ContainerBuilder
+from clean_ioc import ComponentActivation, ContainerBuilder, ContainerBuildError
+from clean_ioc.tooling import qualified_name
 from tests.verification_helpers import present
 
 T = TypeVar("T")
@@ -76,9 +77,8 @@ def test_explicit_pair_and_inherited_reordered_bindings_and_metadata():
     with builder.verify() as container_analysis, container_analysis.create_runtime() as container:
         service = container.resolve(Contract[str])
         assert type(service) is Implementation
-        component = next(
-            r.component for r in present(container_analysis.graph).roots if r.component.service_type == Contract[str]
-        )
+        graph = present(container_analysis.graph)
+        component = next(r.component for r in graph.roots if r.component.service_type == Contract[str])
         assert component.implementation == Implementation[str]
         assert component.implementation_type is Implementation
         assert component.activation is ComponentActivation.constructor
@@ -88,6 +88,11 @@ def test_explicit_pair_and_inherited_reordered_bindings_and_metadata():
         assert type(inherited) is Inherited
         assert getattr(inherited.first, "__orig_class__") == Repository[int]
         assert getattr(inherited.second, "__orig_class__") == Repository[str]
+        inherited_component = next(r.component for r in graph.roots if r.component.service_type == Inherited[str, int])
+        assert graph.explain_specialization(inherited_component).dependency_annotations == (
+            ("first", qualified_name(Repository[Item]), qualified_name(Repository[int])),
+            ("second", qualified_name(Repository[Value]), qualified_name(Repository[str])),
+        )
 
 
 def test_missing_closed_dependency_is_a_recoverable_build_failure():
@@ -163,6 +168,38 @@ def test_override_removal_rebuilds_specialized_required_dependency():
     assert type(builder.build().resolve(Implementation[str]).repository) is Repository
 
 
+@pytest.mark.parametrize("operation", ["build", "verify"])
+def test_patched_strict_selection_reports_ambiguous_closed_dependency(operation):
+    from clean_ioc import Tag, select
+    from clean_ioc import component_filters as cf
+
+    class Configured(Generic[T]):
+        def __init__(self, repository: Repository[T] = cast(Repository[T], None)):
+            self.repository = repository
+
+    builder = ContainerBuilder()
+    for name in ("first", "second"):
+        builder.register(Repository[str], name=name, tags=[Tag("chosen")])
+    consumer = builder.register(Configured[str], arguments={"repository": Repository[str]()})
+    builder.patch_component(
+        Configured[str], consumer, arguments={"repository": select(cf.has_tag("chosen"), require_one=True)}
+    )
+
+    if operation == "build":
+        with pytest.raises(ContainerBuildError) as caught:
+            builder.build()
+        assert caught.value.code == "ambiguous-selection"
+        issue = str(caught.value)
+    else:
+        with builder.verify() as report:
+            assert not report.is_valid
+            issue = next(error.message for error in report.errors if error.code == "ambiguous-selection")
+    assert "'repository'" in issue
+    assert "Configured[str]" in issue
+    assert "Repository[str]" in issue
+    assert "2 candidates" in issue
+
+
 def test_real_constructor_controls_unknown_argument_validation():
     builder = ContainerBuilder()
     builder.register(Implementation[str], arguments={"typo": 1, "repository": 2})
@@ -208,34 +245,44 @@ def test_closed_lifespans_and_scope_boundaries(lifespan):
         assert getattr(first.other.repository, "__orig_class__") == Repository[int]
 
 
-async def test_async_dependency_and_no_constructor_or_discovery_at_runtime(monkeypatch):
-    import clean_ioc._legacy as legacy
+@pytest.mark.parametrize("asynchronous", [False, True])
+async def test_closed_generic_resolution_does_not_inspect_or_specialize_at_runtime(monkeypatch, asynchronous):
+    from clean_ioc import _dependencies
+    from clean_ioc._compiler import _Compiler
 
     calls = []
 
-    class AsyncConsumer(Generic[T]):
+    class ClosedConsumer(Generic[T]):
         def __init__(self, repository: Repository[T]):
             calls.append("constructor")
             self.repository = repository
 
-    async def repository() -> Repository[str]:
+    def repository() -> Repository[str]:
         calls.append("factory")
         return Repository[str]()
 
+    async def async_repository() -> Repository[str]:
+        return repository()
+
     builder = ContainerBuilder()
-    builder.register(Repository[str], factory=repository)
-    builder.register(AsyncConsumer[str])
+    builder.register(Repository[str], factory=async_repository if asynchronous else repository)
+    builder.register(ClosedConsumer[str])
     container = builder.build()
     assert calls == []
 
     def forbidden(*args, **kwargs):
         pytest.fail("Runtime must not discover or specialize constructor dependencies")
 
-    monkeypatch.setattr(legacy, "_get_arg_info", forbidden)
-    monkeypatch.setattr(legacy, "resolve_typevars", forbidden)
     async with container:
-        result = await container.resolve_async(AsyncConsumer[str])
-        assert type(result) is AsyncConsumer
+        with monkeypatch.context() as patch:
+            patch.setattr(_dependencies.inspect, "signature", forbidden)
+            patch.setattr(_dependencies, "resolve_typevars", forbidden)
+            patch.setattr(_Compiler, "_specialize_registration", forbidden)
+            if asynchronous:
+                result = await container.resolve_async(ClosedConsumer[str])
+            else:
+                result = container.resolve(ClosedConsumer[str])
+        assert type(result) is ClosedConsumer
         assert getattr(result.repository, "__orig_class__") == Repository[str]
         assert calls == ["factory", "constructor"]
 

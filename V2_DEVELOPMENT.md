@@ -59,7 +59,7 @@ Container/Scope
 - Registrations default to `root_policy="resolvable"`, preserving whole-root compilation and validation. `"entrypoint"` also marks a root for tooling; `"dependency_only"` removes its direct root and keeps it only when another root needs it. `build()` omits unused dependency-only definitions from execution. `verify()` inspects their graphs without making them public resolution roots. `mark_entrypoint()` continues to mark synthetic or filtered requests without changing root eligibility.
 - Building never invokes user constructors, factories, generators, or context managers. Explicit `derive(...)`
   argument policies run during compilation and their concrete results become value nodes.
-- Runtime resolution executes `_Step` objects. It does not allocate legacy `DependencyNode`/object-graph structures.
+- Runtime resolution executes frozen `_Step` objects without allocating a dependency graph.
 
 `Provider[T]` and `AsyncProvider[T]` are explicit deferred edges. Compilation unwraps and selects `T`, freezes a direct
 target step, and records a synthetic provider component with one deferred target child. Each provider call creates a
@@ -95,7 +95,9 @@ the group's declared target type. Do not expose registration metadata or a regis
 
 The compiler also prepares the common runtime decisions instead of rediscovering them on every resolve. It freezes each step's sync/async capability, builds direct maps for default root selection, and chooses a lifespan-specific registration step for transient, per-resolution, scoped, or singleton behavior. Default cached root resolutions return the frozen value before allocating a per-resolution context. Runtime code should keep those paths specialized: do not restore recursive capability checks, repeated default-filter scans, or a generic lifespan switch to the hot path without measurements showing a benefit.
 
-Private machinery in `clean_ioc/_legacy.py` still supplies registration storage, activators, dependency parsing, and filters while the compiler is made self-contained. It is not a supported import path. The public runtime converts string-literal lifespans to the private enum only at this internal boundary. Do not expose that enum through components or route runtime resolution back through the old dependency graph.
+`_registrations.py` stores compiler registrations and their internal lifespan values. Public `Component` metadata uses
+string-literal lifespans. `_dependencies.py` inspects callable signatures and compiles argument metadata, and
+`_activation.py` owns factory invocation and cleanup.
 
 ## Boundary visibility compilation
 
@@ -152,9 +154,6 @@ Do not add activation-time value providers back to the public API. Runtime-chang
 factories or declared scope slots. Do not add a generic list modifier without a concrete use case and explicit graph
 semantics; collection `select(...)` currently filters candidates and preserves registration order. Unknown argument
 names fail compilation unless the activation callable accepts `**kwargs`. `REMOVE` is the patch sentinel.
-
-The private `_legacy_configuration.py` types only adapt this model to the legacy signature parser. They are not a
-public compatibility layer. `clean_ioc.configuration` and `clean_ioc.value_factories` are intentionally absent.
 
 ## Immutable component model
 
@@ -391,8 +390,9 @@ activation-free, preserve redaction, and leave workflow checkout/baseline manage
 
 `clean_ioc.matrix` checks named variants from fresh synchronous builder factories in declaration order. Every successful
 build runs validation-only rules once, captures redacted metadata, and closes its scope before cross-variant policies.
-Never share builders between variants or activate components. `require_valid_variants()` is implicit and cannot be
-disabled. `same_entrypoints()` compares marked requested types and selected names; `semantic_drift()` evaluates normal
+Never share builders between variants or activate components. Matrices enforce variant validity automatically.
+The `require_valid_variants()` helper is deprecated.
+`same_entrypoints()` compares marked requested types and selected names. `semantic_drift()` evaluates normal
 `DiffPolicy` rules against the named reference. An invalid reference emits one comparison-unavailable finding while
 later variants and custom policies still run. Matrix callback contexts contain detached manifests and reports with no
 private graph or runtime context. Normalize supplied value-node implementation types to declared dependency types before

@@ -258,6 +258,32 @@ def test_ordinary_provider_retention_restriction_is_preserved(provider, composit
                 assert not resource.closed
 
 
+@pytest.mark.parametrize("provider", [Provider, ManagedProvider])
+def test_singleton_provider_target_injecting_resolution_context(provider):
+    from clean_ioc import ResolutionContext
+
+    class Target:
+        def __init__(self, resource: Resource, context: ResolutionContext):
+            self.resource = resource
+            self.from_context = context.resolve(Resource)
+
+    class Consumer:
+        def __init__(self, target: provider[Target]):
+            self.target = target
+
+    builder = ContainerBuilder()
+    builder.register(Resource, lifespan="per_resolution")
+    builder.register(Target)
+    builder.register(Consumer, lifespan="singleton")
+
+    if provider is Provider:
+        with builder.verify() as report:
+            assert "provider-captive-scope" in codes(report)
+    else:
+        with builder.build() as container, container.resolve(Consumer).target() as target:
+            assert target.resource is target.from_context
+
+
 def test_target_internal_captive_dependency_still_fails():
     builder = ContainerBuilder()
     builder.register(Resource, lifespan="scoped")

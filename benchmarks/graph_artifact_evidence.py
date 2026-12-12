@@ -88,11 +88,11 @@ def measure(mode: str, artifact: Path, roots: int, heap: bool) -> dict[str, Any]
     if heap:
         tracemalloc.start()
     if mode == "load":
-        from clean_ioc import _legacy, container
+        from clean_ioc import _dependencies, container
 
         container.ContainerBuilder.build = _forbid_compilation
         container._Compiler.__init__ = _forbid_compilation
-        setattr(_legacy, "_set_up_dependencies", _forbid_compilation)
+        setattr(_dependencies, "_get_arg_info", _forbid_compilation)
         if "benchmarks.graph_artifact_fixture" in sys.modules:
             raise AssertionError("The load process imported the fixture before measurement")
     started = time.perf_counter()

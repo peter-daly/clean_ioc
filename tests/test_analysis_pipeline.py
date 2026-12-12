@@ -2,6 +2,7 @@
 
 import inspect
 from typing import Generic, TypeVar
+from unittest.mock import Mock
 
 import pytest
 
@@ -10,6 +11,7 @@ from clean_ioc import (
     BuilderAlreadyBuiltError,
     BuildIssue,
     CompilationBudget,
+    CompilationProfiler,
     Container,
     ContainerBuilder,
     ContainerBuildError,
@@ -96,6 +98,46 @@ def test_build_never_calls_policy_audits_even_with_rules(monkeypatch):
     builder.create_boundary("internal").register(int, instance=1)
     with builder.build() as runtime:
         assert isinstance(runtime.resolve(Service), Service)
+
+
+@pytest.mark.parametrize("profiled", [False, True])
+@pytest.mark.parametrize("operation", ["build", "verify", "retry"])
+def test_report_phase_hooks_follow_the_actual_compilation_path(monkeypatch, profiled, operation):
+    prepare = "_prepare_compilation"
+    compile_report = "_compile_with_report"
+    census = "_census_inventory"
+    warmup = "_compile_warmup_plans"
+    finalize = "_finalize_plan"
+    reachability = "_unreachable_component_issues"
+    rules = "_run_validation_rules"
+    error_report = "_error_report"
+
+    phases = Mock()
+    for name in (prepare, compile_report, census, warmup, finalize, reachability, rules, error_report):
+        hook = Mock(wraps=getattr(compiler, name))
+        phases.attach_mock(hook, name)
+        monkeypatch.setattr(compiler, name, hook)
+
+    profile = CompilationProfiler() if profiled else None
+    if operation == "retry":
+        builder = ContainerBuilder().set_provider_roots(())
+        builder.register(Service)
+    else:
+        builder = make_valid()
+
+    if operation == "build":
+        with builder.build(profile=profile) as runtime:
+            assert isinstance(runtime.resolve(Service), Service)
+    else:
+        with builder.verify(profile=profile) as report:
+            assert report.is_valid == (operation == "verify")
+
+    expected = {
+        "build": [prepare, warmup],
+        "verify": [compile_report, prepare, census, warmup, finalize, reachability, rules],
+        "retry": [compile_report, prepare, census, error_report],
+    }
+    assert [call[0] for call in phases.mock_calls] == expected[operation]
 
 
 def test_analysis_exhausts_each_rule_once_preserves_findings_and_continues():

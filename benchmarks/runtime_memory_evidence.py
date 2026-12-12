@@ -9,6 +9,7 @@ alive. This measures Python allocations, not process RSS.
 import argparse
 import gc
 import hashlib
+import inspect
 import json
 import platform
 import tracemalloc
@@ -33,12 +34,25 @@ def main():
         records = fixture.runtime._plan.graph._records
         if records is None:
             raise AssertionError("Runtime graph was not frozen")
+        container_path = Path(container.__file__)
+        source_hashes = {"container_sha256": hashlib.sha256(container_path.read_bytes()).hexdigest()}
+        for key, definition in (
+            ("compiler_sha256", container._Compiler),
+            ("preparation_sha256", container._prepare_compilation),
+            ("verification_sha256", container._compile_with_report),
+        ):
+            path = Path(inspect.getfile(definition))
+            if path != container_path:
+                source_hashes[key] = hashlib.sha256(path.read_bytes()).hexdigest()
+        evidence_path = container_path.with_name("_compiler_evidence.py")
+        if evidence_path.is_file():
+            source_hashes["compiler_evidence_sha256"] = hashlib.sha256(evidence_path.read_bytes()).hexdigest()
         print(
             json.dumps(
                 {
                     "python": platform.python_version(),
                     "platform": platform.platform(),
-                    "container_sha256": hashlib.sha256(Path(container.__file__).read_bytes()).hexdigest(),
+                    **source_hashes,
                     "routes": arguments.routes,
                     "operation": arguments.operation,
                     "traced_retained_bytes": retained,

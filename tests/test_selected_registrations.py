@@ -18,6 +18,7 @@ from clean_ioc import (
     RegistrationInfo,
     ScopeBuilder,
     Tag,
+    _plans,
 )
 
 T = TypeVar("T")
@@ -303,14 +304,14 @@ def test_catalogue_unknown_factory_annotation_does_not_reject_a_valid_build(monk
     def unsupported(_):
         raise ValueError("No inspectable static result")
 
-    original_catalogue = implementation._selected_registration_catalogue
+    original_catalogue = _plans._selected_registration_catalogue
 
     def unavailable_catalogue_metadata(plan):
         with monkeypatch.context() as patch:
             patch.setattr(implementation, "_factory_result_annotation", unsupported)
             return original_catalogue(plan)
 
-    monkeypatch.setattr(implementation, "_selected_registration_catalogue", unavailable_catalogue_metadata)
+    monkeypatch.setattr(_plans, "_selected_registration_catalogue", unavailable_catalogue_metadata)
     builder = ContainerBuilder()
     registration = builder.register(Service, factory=factory)
     builder.set_provider_roots(())
@@ -367,7 +368,7 @@ def test_reduced_catalogue_outlives_graphs_and_does_not_retain_composition_or_fa
 
         with monkeypatch.context() as patch:
             patch.setattr(implementation._Compiler, "__init__", forbidden)
-            patch.setattr(implementation, "_selected_registration_catalogue", forbidden)
+            patch.setattr(_plans, "_selected_registration_catalogue", forbidden)
             patch.setattr(implementation, "_ComponentGraph", forbidden)
             for _ in range(2):
                 assert runtime.selected_registrations is catalogue

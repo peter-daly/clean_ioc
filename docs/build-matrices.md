@@ -103,9 +103,16 @@ Each variant uses a fresh builder and completes `verify()` once. Its report incl
 available validation rules without replaying callbacks when the matrix reads the result. Verification reports are closed
 after the matrix captures their report and graph snapshots, including when validation fails.
 
+Every variant must pass verification. The `require_valid_variants()` helper is deprecated because the matrix enforces
+this automatically. Remove the helper call and its import while keeping your comparison policies.
+
+```diff
+- policies=(require_valid_variants(), same_entrypoints()),
++ policies=(same_entrypoints(),),
+```
+
 | Policy | Meaning |
 | --- | --- |
-| `require_valid_variants()` | Every variant must pass compilation and validation. Always enforced, including when no policies are declared. |
 | `same_entrypoints()` | Valid variants must expose the same marked requested types and selected names as the reference. Collection requests and duplicate unnamed selections are retained. |
 | `semantic_drift(DiffPolicy(...))` | Apply a graph-change policy to every valid variant's classified changes from the reference. |
 

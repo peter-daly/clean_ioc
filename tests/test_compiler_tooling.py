@@ -16,6 +16,7 @@ from clean_ioc import (
     CandidateDecision,
     CompilationAttempt,
     CompilationExplanation,
+    CompilationProfiler,
     CompiledGraph,
     ComponentKind,
     ContainerBuilder,
@@ -2662,6 +2663,36 @@ def test_partial_graph_links_graph_visit_pre_configuration_issue_to_its_occurren
     assert "physicalLocation" in raised_analysis.to_sarif()
 
 
+@pytest.mark.parametrize(
+    ("module", "label"),
+    [
+        ("missing", "clean_ioc.container.type.__call__"),
+        ("application_filters", "application_filters.accepts"),
+        (None, "accepts"),
+    ],
+)
+def test_entrypoint_filter_explanation_preserves_module_metadata(module, label):
+    class Service:
+        pass
+
+    def accepts(_):
+        return True
+
+    if module == "missing":
+        predicate = bool.__call__
+    else:
+        accepts.__qualname__ = "accepts"
+        setattr(accepts, "__module__", module)
+        predicate = accepts
+
+    builder = ContainerBuilder().set_provider_roots(())
+    builder.register(Service)
+    builder.mark_entrypoint(Service, filter=predicate)
+    with builder.verify() as analysis:
+        selected = present(analysis.graph).explain(Service, filter=predicate).selected
+        assert selected[0].reason == f"The entry-point filter {label} returned true"
+
+
 def test_explain_records_default_named_filtered_and_collection_selection_without_rerunning_filters():
     class Gateway:
         pass
@@ -2704,6 +2735,39 @@ def test_explain_records_default_named_filtered_and_collection_selection_without
     assert isinstance(default, CompilationExplanation)
     assert isinstance(default.selected[0], CandidateDecision)
     assert json.loads(default.to_json()) == default.to_dict()
+
+
+@pytest.mark.parametrize("operation", ["build", "verify"])
+def test_implicit_selection_preserves_filter_name_in_explanations_and_profiles(operation):
+    class Dependency:
+        pass
+
+    class Consumer:
+        def __init__(self, scalar: Dependency, collection: list[Dependency]):
+            pass
+
+    builder = ContainerBuilder()
+    builder.register(Dependency)
+    builder.register(Dependency, name="named")
+    builder.register(Consumer)
+    profile = CompilationProfiler()
+    label = "clean_ioc._legacy_configuration.default_component_filter"
+    if operation == "build":
+        with builder.build(profile=profile):
+            pass
+    else:
+        with builder.verify(profile=profile) as result:
+            result.assert_valid()
+            graph = present(result.graph)
+            consumer = next(root.component for root in graph.roots if root.component.service_type is Consumer)
+            for dependency, action in zip(consumer.dependencies, ("selected", "included"), strict=True):
+                decision = graph.explain(dependency)
+                assert decision.selected[0].reason == f"The component was {action} because {label} returned true"
+                assert decision.rejected[0].reason == f"The component was rejected because {label} returned false"
+
+    callback_labels = {span.definition for span in profile.report().spans if span.operation == "selection callback"}
+    assert label in callback_labels
+    assert "clean_ioc._dependencies.default_component_filter" not in callback_labels
 
 
 def test_occurrence_explanations_build_each_path_view_once_and_prefer_entrypoints(monkeypatch):

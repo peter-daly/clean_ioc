@@ -13,7 +13,7 @@ from collections.abc import AsyncIterator, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager
 from typing import Any, Callable, Generic, ParamSpec, TypeVar, cast, get_args
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 import pytest
 from assertive import was_called
@@ -39,6 +39,7 @@ from clean_ioc import (
     inject,
     select,
 )
+from clean_ioc.components import _ComponentGraph
 from tests.verification_helpers import present
 
 T = TypeVar("T")
@@ -445,7 +446,7 @@ def test_scope_builder_singleton_finalizers_are_owned_by_built_scope():
     assert events == [("enter", resource), ("exit", resource)]
 
 
-def test_runtime_resolution_does_not_allocate_legacy_dependency_nodes():
+async def test_runtime_resolution_uses_compiled_steps_without_building_a_graph(monkeypatch):
     class Dependency:
         pass
 
@@ -456,10 +457,15 @@ def test_runtime_resolution_does_not_allocate_legacy_dependency_nodes():
     builder = ContainerBuilder()
     builder.register(Dependency)
     builder.register(Service)
-    container = builder.build()
 
-    with patch("clean_ioc._legacy.DependencyNode", side_effect=AssertionError("runtime graph allocation")):
+    def forbid_graph_construction(*args, **kwargs):
+        pytest.fail("Runtime resolution must not construct a dependency graph")
+
+    async with builder.build() as container:
+        monkeypatch.setattr(_ComponentGraph, "__init__", forbid_graph_construction)
+        monkeypatch.setattr(_ComponentGraph, "add", forbid_graph_construction)
         assert isinstance(container.resolve(Service).dependency, Dependency)
+        assert isinstance((await container.resolve_async(Service)).dependency, Dependency)
 
 
 def test_per_resolution_scoped_singleton_and_transient_lifespans():
@@ -1082,6 +1088,59 @@ def test_patch_component_remove_restores_automatic_injection():
     builder.patch_component(Service, component_id, arguments={"dependency": REMOVE})
 
     assert builder.build().resolve(Service).dependency is injected
+
+
+def test_patch_component_retries_after_key_error_from_one_shot_tags():
+    class Service:
+        def __init__(self, label: str = "original"):
+            self.label = label
+
+    def tags():
+        yield Tag("state", "partial")
+        raise KeyError("interrupted tags")
+
+    builder = ContainerBuilder()
+    component_id = builder.register(Service, tags=[Tag("state", "original")])
+    builder.patch_component(Service, component_id, arguments={"label": "patched"}, lifespan="singleton", tags=tags())
+    with builder.build() as runtime:
+        (component,) = [item for item in runtime.selected_registrations if item.id == component_id]
+        assert component.tags == (Tag("state", "original"),)
+        instance = runtime.resolve(Service)
+        assert instance.label == "patched"
+        assert runtime.resolve(Service) is instance
+
+
+@pytest.mark.parametrize("error_type, attempts_expected", [(KeyError, 2), (ValueError, 1)])
+def test_patch_component_keeps_prior_updates_after_a_tag_error(error_type, attempts_expected):
+    class Service:
+        def __init__(self, label: str = "original"):
+            self.label = label
+
+    attempts = 0
+
+    class ReiterableTags:
+        def __iter__(self):
+            nonlocal attempts
+            attempts += 1
+            yield Tag("state", "partial")
+            raise error_type("interrupted tags")
+
+    builder = ContainerBuilder()
+    component_id = builder.register(Service, tags=[Tag("state", "original")], lifespan="transient")
+    with pytest.raises(error_type, match="interrupted tags"):
+        builder.patch_component(
+            Service, component_id, arguments={"label": "partial"}, lifespan="singleton", tags=ReiterableTags()
+        )
+    assert attempts == attempts_expected
+    assert builder.get_component_ids(Service, filter=cf.has_lifespan("singleton")) == [component_id]
+    # A subsequent patch without a lifespan uses the last successful patch policy.
+    builder.patch_component(Service, component_id, tags=[Tag("retry")])
+    with builder.build() as runtime:
+        (component,) = [item for item in runtime.selected_registrations if item.id == component_id]
+        assert component.tags == (Tag("state", "original"), Tag("retry"))
+        instance = runtime.resolve(Service)
+        assert instance.label == "partial"
+        assert runtime.resolve(Service) is not instance
 
 
 def test_decorator_and_pre_configuration_use_the_same_arguments_api():
