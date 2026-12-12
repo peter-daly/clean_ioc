@@ -67,6 +67,7 @@ from ._preparation import (
     _source_request_for_visibility,
     _winning_patterns,
 )
+from ._registrations import _component_lifespan, _Lifespan, _Registration, _registration_activation
 from ._service_targets import _ServiceTarget
 from .arguments import (
     INJECT,
@@ -119,7 +120,6 @@ from .container import (
     _CompiledPreConfiguration,
     _CompiledResolutionRequest,
     _CompilerFrame,
-    _component_lifespan,
     _EligibilityPreview,
     _frame_description,
     _InvariantSubplan,
@@ -141,7 +141,6 @@ from .container import (
     _provider_target_collection,
     _ProviderMapStep,
     _ProviderStep,
-    _registration_activation,
     _RegistrationStep,
     _ResolutionRequest,
     _runtime_type_key,
@@ -159,6 +158,7 @@ from .container import (
 )
 from .generic_utils import _same_generic_key, _typevars_in, constructor_type
 from .generic_utils import resolve_typevar_bindings as _resolve_factory_typevars
+from .metadata import Tag
 from .preferences import ComponentPreference
 from .provider_maps import ProviderMapGroup
 from .providers import (
@@ -248,14 +248,14 @@ class _Compiler:
         self._activation_templates = _container._ActivationTemplateCache()
         self._invariant_subplans: dict[tuple[Any, ...], _InvariantSubplan] = {}
         self._subplan_unsafe_epoch = 0
-        self._subplan_registrations: list[legacy._Registration] = []
-        self._stack: list[legacy._Registration] = []
+        self._subplan_registrations: list[_Registration] = []
+        self._stack: list[_Registration] = []
         self._frames: list[_CompilerFrame] = []
-        self._specialized_factories: dict[tuple[str, tuple[Any, ...]], legacy._Registration] = {}
+        self._specialized_factories: dict[tuple[str, tuple[Any, ...]], _Registration] = {}
         self._factory_result_types: Mapping[str, tuple[Any, bool | None]] = (
             {} if self._capture_evidence else _EMPTY_EVIDENCE
         )
-        self._patterns: dict[Any, list[tuple[legacy._Registration, _Layer]]] = {}
+        self._patterns: dict[Any, list[tuple[_Registration, _Layer]]] = {}
         for layer in (*blueprint.layers, *(boundary.layer for boundary in blueprint.boundaries)):
             for component_id in reversed(layer.pattern_ids):
                 candidate = blueprint.registration_definition(component_id)
@@ -263,7 +263,7 @@ class _Compiler:
                     self._patterns.setdefault(get_origin(candidate[0].service_type), []).append(candidate)
         self._pattern_sources: dict[str, str] = {}
         self._specialized_service_groups: dict[str, frozenset[ServiceGroup]] = {}
-        self._specialized_registration_sources: dict[str, legacy._Registration] = {}
+        self._specialized_registration_sources: dict[str, _Registration] = {}
         self._pattern_requests: dict[Any, None] = {}
         self._compiled_pre_configurations: dict[str, _CompiledPreConfiguration] = {}
         self._compiling_pre_configurations: set[str] = set()
@@ -518,11 +518,9 @@ class _Compiler:
     ) -> ContainerBuildError | None:
         visible = {registration.id for registration, _ in self.blueprint.registrations(service_type, self._area)}
         hidden: list[str] = []
-        hidden_definitions: list[tuple[legacy._Registration, _Layer, str]] | None = (
-            [] if self._capture_evidence else None
-        )
+        hidden_definitions: list[tuple[_Registration, _Layer, str]] | None = [] if self._capture_evidence else None
 
-        def local(area: str | None) -> list[tuple[legacy._Registration, _Layer]]:
+        def local(area: str | None) -> list[tuple[_Registration, _Layer]]:
             found = self.blueprint.local_registrations(area, service_type)
             if not found and self._patterns:
                 found = [
@@ -636,7 +634,7 @@ class _Compiler:
     def _validate_captive_lifespan(
         self,
         label: Any,
-        lifespan: legacy.Lifespan,
+        lifespan: _Lifespan,
         *,
         is_instance: bool = False,
     ) -> None:
@@ -644,10 +642,10 @@ class _Compiler:
             return
         retention_frames = self._retention_frames()
         singleton = next(
-            (item for item in reversed(retention_frames) if item.lifespan == legacy.Lifespan.singleton),
+            (item for item in reversed(retention_frames) if item.lifespan == _Lifespan.singleton),
             None,
         )
-        if singleton is not None and lifespan == legacy.Lifespan.scoped and not is_instance:
+        if singleton is not None and lifespan == _Lifespan.scoped and not is_instance:
             _container._analysis_issue(
                 ContainerBuildError(
                     f"{_frame_description(singleton, self._qualified_name)} cannot retain scoped {label}",
@@ -657,14 +655,10 @@ class _Compiler:
                 )
             )
         long_lived = next(
-            (
-                item
-                for item in reversed(retention_frames)
-                if item.lifespan in (legacy.Lifespan.scoped, legacy.Lifespan.singleton)
-            ),
+            (item for item in reversed(retention_frames) if item.lifespan in (_Lifespan.scoped, _Lifespan.singleton)),
             None,
         )
-        if long_lived is not None and lifespan == legacy.Lifespan.per_resolution:
+        if long_lived is not None and lifespan == _Lifespan.per_resolution:
             _container._analysis_issue(
                 ContainerBuildError(
                     f"{_frame_description(long_lived, self._qualified_name)} cannot retain per-resolution {label}",
@@ -692,11 +686,7 @@ class _Compiler:
     def _validate_runtime_context_dependency(self, service_type: Any, lifespan: Lifespan) -> None:
         if lifespan not in ("per_resolution", "scoped"):
             return
-        forbidden = (
-            (legacy.Lifespan.scoped, legacy.Lifespan.singleton)
-            if lifespan == "per_resolution"
-            else (legacy.Lifespan.singleton,)
-        )
+        forbidden = (_Lifespan.scoped, _Lifespan.singleton) if lifespan == "per_resolution" else (_Lifespan.singleton,)
         owner = next((frame for frame in reversed(self._retention_frames()) if frame.lifespan in forbidden), None)
         if owner is not None:
             _container._analysis_issue(
@@ -791,7 +781,7 @@ class _Compiler:
         if not manages_cleanup:
             return cache_owner, RuntimeOwnerKind.none, None, "The transient instance does not manage cleanup"
         singleton = next(
-            (frame for frame in reversed(self._retention_frames()) if frame.lifespan == legacy.Lifespan.singleton),
+            (frame for frame in reversed(self._retention_frames()) if frame.lifespan == _Lifespan.singleton),
             None,
         )
         if singleton is not None:
@@ -1616,10 +1606,10 @@ class _Compiler:
 
     def _specialize_registration(
         self,
-        registration: legacy._Registration,
+        registration: _Registration,
         layer: _Layer,
         requested_service_type: Any,
-    ) -> legacy._Registration:
+    ) -> _Registration:
         specialize_constructor = (
             registration.id in layer.fallback_ids
             and get_origin(requested_service_type) is not None
@@ -1654,7 +1644,7 @@ class _Compiler:
                     code="pattern-non-terminating-expansion",
                     path=self._current_path(requested_service_type),
                 )
-            factory = cast(Callable[..., Any], registration.implementation)
+            factory = registration.implementation
             result_annotation = (
                 _container._factory_result_annotation(factory) if _analysis_active() else inspect.Signature.empty
             )
@@ -1733,22 +1723,15 @@ class _Compiler:
                 origin=self.blueprint.registration_origin(registration.id, layer),
                 compiler=self,
             )
-        specialized = legacy._Registration(
-            activator_class=registration.activator_class,
-            service_type=requested_service_type,
-            implementation=registration.implementation,
-            lifespan=registration.lifespan,
-            name=registration.name,
-            parent_node_filter=registration.parent_node_filter,
-            tags=registration.tags,
-        )
-        specialized.id = (
-            _specialized_component_id(registration.id, requested_service_type)
+        specialized = replace(
+            registration,
+            id=_specialized_component_id(registration.id, requested_service_type)
             if is_open_specialization
-            else registration.id
+            else registration.id,
+            service_type=requested_service_type,
+            dependencies=dependencies,
+            is_instance=False,
         )
-        specialized.declared_service_type = registration.declared_service_type
-        specialized.dependencies = dependencies
         if self._capture_evidence:
             cast(dict[str, tuple[Any, bool | None]], self._factory_result_types)[specialized.id] = (
                 result_annotation,
@@ -1791,7 +1774,7 @@ class _Compiler:
             self._pattern_sources[specialized.id] = registration.id
         return specialized
 
-    def _service_groups_for(self, registration: legacy._Registration, layer: _Layer) -> frozenset[ServiceGroup]:
+    def _service_groups_for(self, registration: _Registration, layer: _Layer) -> frozenset[ServiceGroup]:
         """Resolve membership for either a definition or its specialized copy."""
         registration_id = registration.id
         return self._specialized_service_groups.get(
@@ -1805,7 +1788,7 @@ class _Compiler:
     def _select_service_target(
         self,
         selector: ServiceGroup | DerivedServices,
-        registration: legacy._Registration,
+        registration: _Registration,
         layer: _Layer,
         requested_service_type: Any,
     ) -> _ServiceTarget | None:
@@ -1860,7 +1843,7 @@ class _Compiler:
     def _select_service_targets(
         self,
         selector: ServiceGroup | DerivedServices,
-        candidates: Iterable[tuple[legacy._Registration, _Layer, Any]],
+        candidates: Iterable[tuple[_Registration, _Layer, Any]],
     ) -> tuple[_ServiceTarget, ...]:
         """Select a finite, already visible candidate stream in its existing order.
 
@@ -1886,11 +1869,11 @@ class _Compiler:
     def _pattern_candidates(
         self,
         service_type: Any,
-        registrations: list[tuple[legacy._Registration, _Layer]],
+        registrations: list[tuple[_Registration, _Layer]],
         *,
         root_only: bool = False,
         dependency_only_only: bool = False,
-    ) -> tuple[list[tuple[legacy._Registration, _Layer]], list[_CompiledCandidate]]:
+    ) -> tuple[list[tuple[_Registration, _Layer]], list[_CompiledCandidate]]:
         available = [
             item
             for item in self._patterns.get(get_origin(service_type), ())
@@ -1965,7 +1948,7 @@ class _Compiler:
         implementation: Any,
         lifespan: Lifespan,
         name: str | None,
-        tags: Iterable[legacy.Tag],
+        tags: Iterable[Tag],
         kind: ComponentKind,
         activation: ComponentActivation,
         parent: Component | None,
@@ -2043,7 +2026,7 @@ class _Compiler:
             )
         return component, draft
 
-    def _count_candidate_definition(self, registration: legacy._Registration, service_type: Any, unit: str) -> None:
+    def _count_candidate_definition(self, registration: _Registration, service_type: Any, unit: str) -> None:
         if self._profile is not None:
             self._profile.count_definition(
                 safe_definition(registration.implementation),
@@ -2105,7 +2088,7 @@ class _Compiler:
             local_registrations, candidates = self._pattern_candidates(
                 service_type, local_registrations, root_only=root_only, dependency_only_only=dependency_only_only
             )
-        registrations: list[tuple[legacy._Registration, _Layer, _VisibilityTarget | None]] = [
+        registrations: list[tuple[_Registration, _Layer, _VisibilityTarget | None]] = [
             *((registration, layer, None) for registration, layer in local_registrations),
             *visible_registrations,
         ]
@@ -2149,7 +2132,7 @@ class _Compiler:
             if (
                 early_policy is None
                 and source_registration.id in layer.generated_registrations
-                and source_registration.lifespan == legacy.Lifespan.singleton
+                and source_registration.lifespan == _Lifespan.singleton
                 and layer.owner_token in self._anchored_owner_tokens
             ):
                 inherited_when = layer.registration_when.get(source_registration.id)
@@ -2174,7 +2157,6 @@ class _Compiler:
                     layer.registration_when.get(source_registration.id) is not None
                     and layer.registration_when.get(source_registration.id) is not all_components
                 )
-                or source_registration.parent_node_filter is not legacy.default_parent_node_filter
                 or layer.registration_preferences.get(source_registration.id) is not None
                 or layer.registration_parent_precedence.get(source_registration.id, 0)
                 or visibility_target is not None
@@ -2344,7 +2326,7 @@ class _Compiler:
                 self._frames.append(
                     _CompilerFrame(
                         candidate_parent.service_type,
-                        legacy.Lifespan.transient,
+                        _Lifespan.transient,
                         layer.owner_token,
                         ComponentKind.provider,
                         candidate_parent,
@@ -2401,7 +2383,7 @@ class _Compiler:
                         )
                 if (
                     error.code == "overlay-singleton"
-                    and registration.lifespan == legacy.Lifespan.singleton
+                    and registration.lifespan == _Lifespan.singleton
                     and layer.owner_token in self._anchored_owner_tokens
                 ):
                     if self._diagnostics:
@@ -2523,29 +2505,6 @@ class _Compiler:
                         )
                     )
                     continue
-                if registration.parent_node_filter is not legacy.default_parent_node_filter:
-                    self._admit_preparation(service_type, origin)
-                    if component.parent is None or not registration.parent_node_filter(cast(Any, component.parent)):
-                        if self._diagnostics:
-                            self._record_partial_candidate(
-                                (
-                                    self._qualified_name(service_type),
-                                    registration.id,
-                                    PartialState.rejected,
-                                    "rejected-filter",
-                                )
-                            )
-                        candidates.append(
-                            _CompiledCandidate(
-                                component,
-                                step,
-                                origin,
-                                False,
-                                ("rejected-filter",),
-                                "The contextual parent filter returned false",
-                            )
-                        )
-                        continue
             except MemoryError:
                 raise
             except Exception:
@@ -2581,10 +2540,7 @@ class _Compiler:
                         f"specialized {self._qualified_name(source_registration.service_type)} "
                         f"for {self._qualified_name(source_service_type)}"
                     )
-                if (
-                    registration.lifespan == legacy.Lifespan.singleton
-                    and layer.owner_token in self._anchored_owner_tokens
-                ):
+                if registration.lifespan == _Lifespan.singleton and layer.owner_token in self._anchored_owner_tokens:
                     codes.append("anchored-parent-singleton")
                     reasons.append("the occurrence retains its frozen parent singleton plan")
                 reason_codes = tuple(codes)
@@ -3026,7 +2982,7 @@ class _Compiler:
                         try:
                             if phase == "registration":
                                 record.service_type, record.name, record.tags = cast(
-                                    tuple[Any, str | None, tuple[legacy.Tag, ...]], candidate.preference_view
+                                    tuple[Any, str | None, tuple[Tag, ...]], candidate.preference_view
                                 )
                             self._admit_preparation(service_type, candidate.origin)
                             if self._profile is None:
@@ -3157,7 +3113,7 @@ class _Compiler:
                     try:
                         if phase == "registration":
                             record.service_type, record.name, record.tags = cast(
-                                tuple[Any, str | None, tuple[legacy.Tag, ...]], candidate.preference_view
+                                tuple[Any, str | None, tuple[Tag, ...]], candidate.preference_view
                             )
                         self._admit_preparation(service_type, candidate.origin)
                         if self._profile is None:
@@ -3319,7 +3275,7 @@ class _Compiler:
 
     def _compile_registration(
         self,
-        registration: legacy._Registration,
+        registration: _Registration,
         layer: _Layer,
         *,
         parent: Component | None,
@@ -3349,7 +3305,7 @@ class _Compiler:
             _container._verify_check(
                 _container._validate_dependency_names, registration.implementation, registration.dependencies
             )
-        if registration.lifespan == legacy.Lifespan.singleton and layer.owner_token in self._anchored_owner_tokens:
+        if registration.lifespan == _Lifespan.singleton and layer.owner_token in self._anchored_owner_tokens:
             self._subplan_unsafe_epoch += 1
             anchored = self._anchored_singletons.get((registration.id, _runtime_type_key(requested_service_type)))
             if anchored is None:
@@ -3439,13 +3395,13 @@ class _Compiler:
             )
             draft.scope_policy = scope_policy
             singleton = next(
-                (frame for frame in reversed(self._retention_frames()) if frame.lifespan == legacy.Lifespan.singleton),
+                (frame for frame in reversed(self._retention_frames()) if frame.lifespan == _Lifespan.singleton),
                 None,
             )
             self._frames.append(
                 _CompilerFrame(
                     label=requested_service_type,
-                    lifespan=legacy.Lifespan.scoped,
+                    lifespan=_Lifespan.scoped,
                     owner_token=layer.owner_token,
                     kind=ComponentKind.per_call_handle,
                     component=component,
@@ -3503,13 +3459,13 @@ class _Compiler:
             (
                 item
                 for item in reversed(self._retention_frames())
-                if item.lifespan == legacy.Lifespan.singleton and item.owner_token in self._anchored_owner_tokens
+                if item.lifespan == _Lifespan.singleton and item.owner_token in self._anchored_owner_tokens
             ),
             None,
         )
         if _analysis_active() and (
             anchored_owner is not None
-            and registration.lifespan == legacy.Lifespan.singleton
+            and registration.lifespan == _Lifespan.singleton
             and layer.owner_token != anchored_owner.owner_token
         ):
             _container._analysis_issue(
@@ -3529,9 +3485,9 @@ class _Compiler:
         # key: successful descendant captive checks cannot be borrowed from a
         # different ancestor context. External cleanup owners are excluded below.
         retention = self._retention_frames()
-        singleton = next((f for f in reversed(retention) if f.lifespan == legacy.Lifespan.singleton), None)
+        singleton = next((f for f in reversed(retention) if f.lifespan == _Lifespan.singleton), None)
         long_lived = next(
-            (f for f in reversed(retention) if f.lifespan in (legacy.Lifespan.scoped, legacy.Lifespan.singleton)),
+            (f for f in reversed(retention) if f.lifespan in (_Lifespan.scoped, _Lifespan.singleton)),
             None,
         )
         boundary_kind = next(
@@ -3773,7 +3729,7 @@ class _Compiler:
                     path=self._current_path(),
                 )
         capturing_singleton = next(
-            (frame for frame in reversed(self._retention_frames()) if frame.lifespan == legacy.Lifespan.singleton),
+            (frame for frame in reversed(self._retention_frames()) if frame.lifespan == _Lifespan.singleton),
             None,
         )
         candidates = self._compile_candidates(
@@ -4438,7 +4394,7 @@ class _Compiler:
         kind = ComponentKind.managed_provider if managed else ComponentKind.provider
         collection_type, element_type = self._validate_provider_target(dependency.service_type, target)
         capturing_singleton = next(
-            (frame for frame in reversed(self._retention_frames()) if frame.lifespan == legacy.Lifespan.singleton),
+            (frame for frame in reversed(self._retention_frames()) if frame.lifespan == _Lifespan.singleton),
             None,
         )
         owner_token = (
@@ -4463,7 +4419,7 @@ class _Compiler:
         self._frames.append(
             _CompilerFrame(
                 label=dependency.service_type,
-                lifespan=legacy.Lifespan.transient,
+                lifespan=_Lifespan.transient,
                 owner_token=owner_token,
                 kind=kind,
                 component=provider,
@@ -4999,7 +4955,7 @@ class _Compiler:
             if not eligible:
                 continue
             singleton = next(
-                (item for item in reversed(self._retention_frames()) if item.lifespan == legacy.Lifespan.singleton),
+                (item for item in reversed(self._retention_frames()) if item.lifespan == _Lifespan.singleton),
                 None,
             )
             if _analysis_active() and singleton is not None and slot.scope == "scoped":
@@ -5236,7 +5192,7 @@ class _Compiler:
             self._frames.append(
                 _CompilerFrame(
                     label=definition.configuration_fn,
-                    lifespan=legacy.Lifespan.singleton,
+                    lifespan=_Lifespan.singleton,
                     owner_token=layer.owner_token,
                     kind=ComponentKind.pre_configuration,
                     component=component,
@@ -5297,7 +5253,7 @@ class _Compiler:
 
     def _compile_decorators(
         self,
-        registration: legacy._Registration,
+        registration: _Registration,
         layer: _Layer,
         core: Component,
     ) -> tuple[_CompiledDecorator, ...]:

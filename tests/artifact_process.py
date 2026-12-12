@@ -10,7 +10,7 @@ from pathlib import Path
 from benchmarks import graph_artifact_fixture as small
 from benchmarks import graph_memory_fixture as rich
 from benchmarks.graph_artifact import dump_graph, load_graph
-from clean_ioc import ContainerBuilder, _dependencies, _legacy, container
+from clean_ioc import ContainerBuilder, _dependencies, _registrations, container
 
 
 def forbidden(*args, **kwargs):
@@ -28,7 +28,8 @@ async def main():
         ContainerBuilder.build = forbidden
         container._Compiler.__init__ = forbidden
         setattr(_dependencies, "_get_arg_info", forbidden)
-        _legacy._Registration.__init__ = forbidden
+        _registrations._Registration.__init__ = forbidden
+        _registrations._RegistrationStore.__init__ = forbidden
         for name in ("dependency_for", "worker_for", "worker_decorator_for", "endpoint_decorator_for"):
             setattr(rich, name, forbidden)
         runtime = load_graph(path)

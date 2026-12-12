@@ -6,7 +6,6 @@ import copy
 import inspect
 import re
 import types
-from collections import defaultdict, deque
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import fields, replace
 from typing import (
@@ -18,8 +17,6 @@ from typing import (
 )
 from uuid import UUID, uuid5
 
-from . import _legacy as legacy
-
 # Resolve builders and the compiler at call time. Preparation phase hooks
 # also use these bindings so evidence probes can wrap them through container.
 from . import container as _container
@@ -28,7 +25,6 @@ from ._activation import _classify_factory
 from ._blueprint import (
     _Blueprint,
     _BoundaryBlueprint,
-    _clone_registry,
     _collection_request,
     _decorator_service_matches,
     _EntryPoint,
@@ -53,6 +49,7 @@ from ._registration_templates import (
     _RegistrationTemplateDefinition,
     _RegistrationTemplateSource,
 )
+from ._registrations import _component_lifespan, _Lifespan, _Registration, _registration_activation, _RegistrationStore
 from .boundaries import BoundaryAlias, Expose, Use
 from .compilation_budget import _BudgetState
 from .compilation_profile import CompilationProfiler, safe_definition
@@ -73,12 +70,10 @@ from .container import (
     _analysis_active,
     _CompilationInputs,
     _CompiledPreConfiguration,
-    _component_lifespan,
     _composition_type,
     _declared_entry_point_labels,
     _ProvidedStep,
     _provider_request,
-    _registration_activation,
     _RegistrationStep,
     _RegistrationTemplateSourceGraphError,
     _safe_error_message,
@@ -88,6 +83,7 @@ from .container import (
 )
 from .generic_utils import _typevars_in, constructor_type
 from .generic_utils import resolve_typevar_bindings as _resolve_factory_typevars
+from .metadata import Tag
 from .providers import (
     AsyncManagedProvider,
     AsyncProvider,
@@ -115,10 +111,9 @@ def _normalize_dependency_aliases(dependencies: dict[str, _Dependency]) -> None:
 
 
 def _normalize_layer_aliases(layer: _Layer) -> _Layer:
-    registry = _clone_registry(layer.registry)
-    normalized_registrations: dict[Any, deque[legacy._Registration]] = defaultdict(deque)
-    registration_copies: dict[int, legacy._Registration] = {}
-    for key, registrations in layer.registry._registrations.items():
+    registry = _RegistrationStore()
+    registration_copies: dict[int, _Registration] = {}
+    for key, registrations in layer.registry.groups():
         canonical_key = _container.normalize_type_alias(key)
         for source_registration in registrations:
             registration = registration_copies.get(id(source_registration))
@@ -163,7 +158,7 @@ def _normalize_layer_aliases(layer: _Layer) -> _Layer:
                             code="provider-map-invalid-declaration",
                             path=(qualified_name(canonical_service),),
                         )
-                    if _analysis_active() and registration.lifespan != legacy.Lifespan.transient:
+                    if _analysis_active() and registration.lifespan != _Lifespan.transient:
                         _container._analysis_issue(
                             ContainerBuildError(
                                 "Provider map policy requires transient lifespan",
@@ -178,7 +173,6 @@ def _normalize_layer_aliases(layer: _Layer) -> _Layer:
                     registration.activator_class = _classify_factory(canonical_implementation)
                     registration.dependencies = _set_up_dependencies(canonical_implementation, settings)
                 registration.service_type = canonical_service
-                registration._generic_mapping = None
                 _normalize_dependency_aliases(registration.dependencies)
                 if _analysis_active():
                     _container._verify_check(
@@ -201,8 +195,7 @@ def _normalize_layer_aliases(layer: _Layer) -> _Layer:
                                     path=(qualified_name(canonical_service),),
                                 )
                             )
-            normalized_registrations[canonical_key].append(registration)
-    registry._registrations = defaultdict(deque, normalized_registrations)
+            registry.extend(canonical_key, (registration,))
     slots = frozenset((_container.normalize_type_alias(service_type), name) for service_type, name in layer.slots)
     return replace(
         layer,
@@ -369,11 +362,10 @@ def _blueprint_alias_errors(blueprint: _Blueprint) -> tuple[TypeAliasNormalizati
     values: list[Any] = []
     layers = (*blueprint.layers, *(boundary.layer for boundary in blueprint.boundaries))
     for layer in layers:
-        values.extend(layer.registry._registrations)
-        for registrations in layer.registry._registrations.values():
-            for registration in registrations:
-                values.extend((registration.service_type, registration.implementation))
-                values.extend(dependency.service_type for dependency in registration.dependencies.values())
+        values.extend(key for key, _ in layer.registry.groups())
+        for registration in layer.registry.registrations():
+            values.extend((registration.service_type, registration.implementation))
+            values.extend(dependency.service_type for dependency in registration.dependencies.values())
         values.extend(layer.factory_specializations.values())
         values.extend(group.service_type for groups in layer.service_groups.values() for group in groups)
         for definition in layer.decorators:
@@ -432,14 +424,14 @@ def _service_definition_matches(definition: Any, request: Any) -> bool:
     return get_origin(definition) == request_origin and bool(_typevars_in(definition))
 
 
-def _tag_sort_key(tag: legacy.Tag) -> tuple[str, bool, str]:
+def _tag_sort_key(tag: Tag) -> tuple[str, bool, str]:
     return (tag.name, tag.value is not None, tag.value or "")
 
 
 def _exposure_target(
     boundary: str,
     exposure: Expose,
-    registration: legacy._Registration,
+    registration: _Registration,
 ) -> _VisibilityTarget:
     alias = exposure.alias
     public_tags = tuple(registration.tags) if alias is None else tuple(alias.tags)
@@ -487,13 +479,13 @@ def _source_request_for_visibility(target: _VisibilityTarget, public_request: An
 
 
 def _boundary_component(
-    registration: legacy._Registration,
+    registration: _Registration,
     *,
     service_type: Any,
     build_args: Mapping[str, Any],
     boundary: str | None,
     name: str | None | object = _UNCHANGED_COMPONENT_NAME,
-    tags: tuple[legacy.Tag, ...] | None = None,
+    tags: tuple[Tag, ...] | None = None,
     budget_state: _BudgetState | None = None,
 ) -> Component:
     """Create metadata-only input for an Expose/Use selection predicate."""
@@ -523,14 +515,14 @@ def _boundary_component(
 
 def _compiled_boundary_component(
     blueprint: _Blueprint,
-    registration: legacy._Registration,
+    registration: _Registration,
     layer: _Layer,
     *,
     service_type: Any,
     build_args: Mapping[str, Any],
     compilation_inputs: _CompilationInputs | None = None,
     name: str | None | object = _UNCHANGED_COMPONENT_NAME,
-    tags: tuple[legacy.Tag, ...] | None = None,
+    tags: tuple[Tag, ...] | None = None,
     public_service_type: Any | None = None,
 ) -> Component:
     """Compile one metadata occurrence so structural filters see its subtree."""
@@ -581,7 +573,7 @@ def _boundary_registrations(
     blueprint: _Blueprint,
     layers: tuple[_Layer, ...],
     service_type: Any,
-) -> list[tuple[legacy._Registration, _Layer]]:
+) -> list[tuple[_Registration, _Layer]]:
     candidates = blueprint._registrations_in(layers, service_type)
     if not candidates:
         available = []
@@ -600,8 +592,8 @@ def _boundary_registrations(
 
 
 def _winning_patterns(
-    available: list[tuple[legacy._Registration, _Layer]], service_type: Any
-) -> list[tuple[legacy._Registration, _Layer]]:
+    available: list[tuple[_Registration, _Layer]], service_type: Any
+) -> list[tuple[_Registration, _Layer]]:
     if not available:
         return []
     try:
@@ -635,8 +627,8 @@ def _select_boundary_registrations(
     boundary: str | None,
     code: str,
     compilation_inputs: _CompilationInputs | None = None,
-) -> list[tuple[legacy._Registration, _Layer]]:
-    selected: list[tuple[legacy._Registration, _Layer]] = []
+) -> list[tuple[_Registration, _Layer]]:
+    selected: list[tuple[_Registration, _Layer]] = []
     for registration, layer in _boundary_registrations(blueprint, layers, service_type):
         try:
             component = _compiled_boundary_component(
@@ -763,7 +755,7 @@ def _prepare_boundary_visibility(
             exposure.alias is not None
             and (
                 not isinstance(exposure.alias.tags, tuple)
-                or not all(isinstance(tag, legacy.Tag) for tag in exposure.alias.tags)
+                or not all(isinstance(tag, Tag) for tag in exposure.alias.tags)
             )
             for exposure in boundary.exposes
         ):
@@ -856,7 +848,7 @@ def _prepare_boundary_visibility(
     # Exposures are local-only, so all can be resolved before any Use.
     for boundary in blueprint.boundaries:
         targets: list[_VisibilityTarget] = []
-        public_identities: dict[tuple[Any, str | None, tuple[legacy.Tag, ...]], str | None] = {}
+        public_identities: dict[tuple[Any, str | None, tuple[Tag, ...]], str | None] = {}
         for exposure in boundary.exposes:
             matches = _select_boundary_registrations(
                 blueprint,
@@ -1166,7 +1158,7 @@ def _template_definitions(blueprint: _Blueprint) -> tuple[tuple[_DecoratorTempla
     return tuple(found)
 
 
-def _source_registration_info(registration: legacy._Registration, layer: _Layer) -> RegistrationInfo:
+def _source_registration_info(registration: _Registration, layer: _Layer) -> RegistrationInfo:
     implementation = layer.instance_implementation_types.get(registration.id)
     if implementation is None and constructor_type(registration.implementation) is not None:
         implementation = registration.implementation
@@ -1222,7 +1214,7 @@ def _generic_binding_label(base: Any, variable: TypeVar) -> str:
     return f"{qualified_name(origin)}.{name}"
 
 
-def _template_sources(blueprint: _Blueprint, key: Any, area: str | None) -> list[tuple[legacy._Registration, _Layer]]:
+def _template_sources(blueprint: _Blueprint, key: Any, area: str | None) -> list[tuple[_Registration, _Layer]]:
     visible = blueprint.registrations(key, area)
     # Lookup order is newest-first; decorator source order is declaration order.
     # Preserve layer/visibility precedence, then use the snapshot's insertion
@@ -1245,14 +1237,7 @@ def _template_sources(blueprint: _Blueprint, key: Any, area: str | None) -> list
 def _remove_generated_registrations(layer: _Layer, removed: set[str]) -> _Layer:
     if not removed:
         return layer
-    registry = _clone_registry(layer.registry)
-    registry._registrations = defaultdict(
-        deque,
-        {
-            key: deque(item for item in values if item.id not in removed)
-            for key, values in registry._registrations.items()
-        },
-    )
+    registry = layer.registry.without(removed)
     updates = {
         name: {key: value for key, value in getattr(layer, name).items() if key not in removed}
         for name in (
@@ -1292,14 +1277,14 @@ def _materialize_registration_template(
     builder = _container._GeneratedRegistrationBuilder(definition.origin)
     temporary_id = builder.register(**{item.name: getattr(specification, item.name) for item in fields(specification)})
     generated = builder._layer()
-    registry = _clone_registry(layer.registry)
-    for key, registrations in generated.registry._registrations.items():
+    registry = layer.registry.copy()
+    for key, registrations in generated.registry.groups():
         for registration in reversed(registrations):
             if registration.id == temporary_id:
                 registration.id = generated_id
-                registry._registrations[key].appendleft(registration)
+                registry.prepend(key, registration)
             elif registration.id == generated_id:
-                registry._registrations[key].appendleft(registration)
+                registry.prepend(key, registration)
     updates = {}
     for name in (
         "registration_when",
@@ -1339,7 +1324,7 @@ def _materialize_registration_template(
 
 def _registration_template_source(
     blueprint: _Blueprint,
-    registration: legacy._Registration,
+    registration: _Registration,
     layer: _Layer,
     source: RegistrationInfo,
     inputs: _CompilationInputs,

@@ -8,7 +8,7 @@ import pytest
 
 from benchmarks import graph_artifact_fixture as fixture
 from benchmarks.graph_artifact import dump_graph, load_graph
-from clean_ioc import ContainerBuilder, _dependencies, _legacy, container
+from clean_ioc import ContainerBuilder, _dependencies, _registrations, container
 
 
 def _build(builder, *, operation="build"):
@@ -36,7 +36,7 @@ async def test_lifetime_and_identity_survive_roundtrip(tmp_path, monkeypatch, li
     monkeypatch.setattr(ContainerBuilder, "build", forbidden)
     monkeypatch.setattr(container._Compiler, "__init__", forbidden)
     monkeypatch.setattr(_dependencies, "_get_arg_info", forbidden)
-    monkeypatch.setattr(_legacy._Registration, "__init__", forbidden)
+    monkeypatch.setattr(_registrations._Registration, "__init__", forbidden)
     monkeypatch.setattr(fixture, "ACTIVATIONS", 0)
     with load_graph(artifact) as loaded:
         assert fixture.ACTIVATIONS == 0
@@ -164,7 +164,7 @@ async def test_rich_graph_roundtrip_preserves_facts_sharing_and_provider_lifetim
     monkeypatch.setattr(ContainerBuilder, "build", forbidden)
     monkeypatch.setattr(container._Compiler, "__init__", forbidden)
     monkeypatch.setattr(_dependencies, "_get_arg_info", forbidden)
-    monkeypatch.setattr(_legacy._Registration, "__init__", forbidden)
+    monkeypatch.setattr(_registrations._Registration, "__init__", forbidden)
     for name in ("dependency_for", "worker_for", "worker_decorator_for", "endpoint_decorator_for"):
         monkeypatch.setattr(rich, name, forbidden)
     held = None

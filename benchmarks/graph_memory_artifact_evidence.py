@@ -52,14 +52,15 @@ async def measure(mode: str, artifact: Path, routes: int, heap: bool):
         "before": _memory(False),
     }
     if mode == "load":
-        from clean_ioc import _dependencies, _legacy, _plans, container
+        from clean_ioc import _dependencies, _plans, _registrations, container
 
         container.ContainerBuilder.build = _forbid_compilation
         container.ScopeBuilder.build = _forbid_compilation
         container._Compiler.__init__ = _forbid_compilation
         setattr(_plans, "_retain_runtime_graph", _forbid_compilation)
         setattr(_plans, "_release_execution_composition", _forbid_compilation)
-        _legacy._Registration.__init__ = _forbid_compilation
+        _registrations._Registration.__init__ = _forbid_compilation
+        _registrations._RegistrationStore.__init__ = _forbid_compilation
         setattr(_dependencies, "_get_arg_info", _forbid_compilation)
     if heap:
         tracemalloc.start()

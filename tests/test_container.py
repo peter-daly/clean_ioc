@@ -1084,6 +1084,59 @@ def test_patch_component_remove_restores_automatic_injection():
     assert builder.build().resolve(Service).dependency is injected
 
 
+def test_patch_component_retries_after_key_error_from_one_shot_tags():
+    class Service:
+        def __init__(self, label: str = "original"):
+            self.label = label
+
+    def tags():
+        yield Tag("state", "partial")
+        raise KeyError("interrupted tags")
+
+    builder = ContainerBuilder()
+    component_id = builder.register(Service, tags=[Tag("state", "original")])
+    builder.patch_component(Service, component_id, arguments={"label": "patched"}, lifespan="singleton", tags=tags())
+    with builder.build() as runtime:
+        (component,) = [item for item in runtime.selected_registrations if item.id == component_id]
+        assert component.tags == (Tag("state", "original"),)
+        instance = runtime.resolve(Service)
+        assert instance.label == "patched"
+        assert runtime.resolve(Service) is instance
+
+
+@pytest.mark.parametrize("error_type, attempts_expected", [(KeyError, 2), (ValueError, 1)])
+def test_patch_component_keeps_prior_updates_after_a_tag_error(error_type, attempts_expected):
+    class Service:
+        def __init__(self, label: str = "original"):
+            self.label = label
+
+    attempts = 0
+
+    class ReiterableTags:
+        def __iter__(self):
+            nonlocal attempts
+            attempts += 1
+            yield Tag("state", "partial")
+            raise error_type("interrupted tags")
+
+    builder = ContainerBuilder()
+    component_id = builder.register(Service, tags=[Tag("state", "original")], lifespan="transient")
+    with pytest.raises(error_type, match="interrupted tags"):
+        builder.patch_component(
+            Service, component_id, arguments={"label": "partial"}, lifespan="singleton", tags=ReiterableTags()
+        )
+    assert attempts == attempts_expected
+    assert builder.get_component_ids(Service, filter=cf.has_lifespan("singleton")) == [component_id]
+    # A subsequent patch without a lifespan uses the last successful patch policy.
+    builder.patch_component(Service, component_id, tags=[Tag("retry")])
+    with builder.build() as runtime:
+        (component,) = [item for item in runtime.selected_registrations if item.id == component_id]
+        assert component.tags == (Tag("state", "original"), Tag("retry"))
+        instance = runtime.resolve(Service)
+        assert instance.label == "partial"
+        assert runtime.resolve(Service) is not instance
+
+
 def test_decorator_and_pre_configuration_use_the_same_arguments_api():
     configured: list[int] = []
 

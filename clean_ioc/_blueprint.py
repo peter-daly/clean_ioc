@@ -6,12 +6,10 @@ import concurrent.futures
 import threading
 import types
 import typing
-from collections import defaultdict, deque
 from collections.abc import Callable, Hashable, Iterable, Mapping
 from dataclasses import dataclass, field, fields
 from typing import Any, cast, get_args, get_origin
 
-from . import _legacy as legacy
 from . import registration_patterns as patterns
 from ._decorator_templates import (
     _DecoratorTemplateDefinition,
@@ -21,9 +19,11 @@ from ._decorator_templates import (
 from ._dependencies import DependencySettings, _Dependency
 from ._origins import _SYNTHETIC_ORIGIN, _Origin, _Source
 from ._registration_templates import _GeneratedRegistration, _RegistrationTemplateDefinition
+from ._registrations import _Registration, _RegistrationStore
 from .boundaries import Expose, Use
 from .components import Component, ComponentFilter, LifespanPolicy, RootPolicy, ScopePolicy
 from .generic_utils import _typevars_in
+from .metadata import Tag
 from .preferences import ComponentPreference
 from .provider_maps import ProviderMapGroup
 from .service_groups import ServiceGroup
@@ -53,7 +53,7 @@ class _DecoratorDefinition:
     order: int
     when: ComponentFilter
     name: str | None
-    tags: tuple[legacy.Tag, ...]
+    tags: tuple[Tag, ...]
     origin: _Origin
 
 
@@ -122,7 +122,7 @@ class _SlotInput:
     service_type: Any
     scope: typing.Literal["container", "scoped"]
     name: str | None
-    tags: tuple[legacy.Tag, ...]
+    tags: tuple[Tag, ...]
     binding: str | None
 
     @property
@@ -145,7 +145,7 @@ class _SlotDefinition(_SlotInput):
 
 @dataclass(frozen=True, slots=True)
 class _Layer:
-    registry: legacy._RegistrationStore
+    registry: _RegistrationStore
     owner_token: str
     registration_when: dict[str, ComponentFilter]
     registration_preferences: Mapping[str, ComponentPreference | None]
@@ -186,10 +186,10 @@ class _VisibilityTarget:
     service_type: Any
     registration_id: str | None
     name: str | None
-    tags: tuple[legacy.Tag, ...]
+    tags: tuple[Tag, ...]
     source_service_type: Any | None = None
     source_name: str | None = None
-    source_tags: tuple[legacy.Tag, ...] = ()
+    source_tags: tuple[Tag, ...] = ()
     slot: bool = False
     slot_binding: str | None = None
 
@@ -274,8 +274,8 @@ class _Blueprint:
         return self.layers[boundary.root_layer_offset :]
 
     @staticmethod
-    def _registrations_in(layers: Iterable[_Layer], service_type: Any) -> list[tuple[legacy._Registration, _Layer]]:
-        found: list[tuple[legacy._Registration, _Layer]] = []
+    def _registrations_in(layers: Iterable[_Layer], service_type: Any) -> list[tuple[_Registration, _Layer]]:
+        found: list[tuple[_Registration, _Layer]] = []
         seen: set[str] = set()
         for layer in layers:
             for registration in layer.registry.get_registrations(service_type):
@@ -285,7 +285,7 @@ class _Blueprint:
                 found.append((registration, layer))
         return found
 
-    def local_registrations(self, area: str | None, service_type: Any) -> list[tuple[legacy._Registration, _Layer]]:
+    def local_registrations(self, area: str | None, service_type: Any) -> list[tuple[_Registration, _Layer]]:
         layers: tuple[_Layer, ...]
         if area is None:
             layers = self.layers
@@ -294,7 +294,7 @@ class _Blueprint:
             layers = () if boundary is None else (boundary.layer,)
         return self._registrations_in(layers, service_type)
 
-    def registrations(self, service_type: Any, area: str | None = None) -> list[tuple[legacy._Registration, _Layer]]:
+    def registrations(self, service_type: Any, area: str | None = None) -> list[tuple[_Registration, _Layer]]:
         found = self.local_registrations(area, service_type)
         seen = {registration.id for registration, _ in found}
         found.extend(
@@ -306,7 +306,7 @@ class _Blueprint:
 
     def visible_registrations(
         self, service_type: Any, area: str | None = None
-    ) -> list[tuple[legacy._Registration, _Layer, _VisibilityTarget]]:
+    ) -> list[tuple[_Registration, _Layer, _VisibilityTarget]]:
         visible_targets: Iterable[_VisibilityTarget]
         if area is None:
             visible_targets = (
@@ -328,7 +328,7 @@ class _Blueprint:
                     and _public_service_matches(target.service_type, service_type)
                 )
             )
-        found: list[tuple[legacy._Registration, _Layer, _VisibilityTarget]] = []
+        found: list[tuple[_Registration, _Layer, _VisibilityTarget]] = []
         for target in visible_targets:
             component_id = cast(str, target.registration_id)
             candidate = self.registration_definition(component_id)
@@ -336,12 +336,10 @@ class _Blueprint:
                 found.append((*candidate, target))
         return found
 
-    def registration_definition(self, component_id: str) -> tuple[legacy._Registration, _Layer] | None:
+    def registration_definition(self, component_id: str) -> tuple[_Registration, _Layer] | None:
         for layer in (*self.layers, *(boundary.layer for boundary in self.boundaries)):
-            for registrations in layer.registry._registrations.values():
-                for registration in registrations:
-                    if registration.id == component_id:
-                        return registration, layer
+            if (registration := layer.registry.find(component_id)) is not None:
+                return registration, layer
         return None
 
     def visibility_targets(
@@ -454,7 +452,7 @@ class _Blueprint:
             else (() if self.boundary(area) is None else (cast(_BoundaryBlueprint, self.boundary(area)).layer,))
         )
         for layer in layers:
-            for service_type, registrations in layer.registry._registrations.items():
+            for service_type, registrations in layer.registry.groups():
                 if registrations:
                     values.append(service_type)
         return tuple(dict.fromkeys(values))
@@ -506,23 +504,17 @@ class _CapturedRegistration:
     dependencies: tuple[tuple[str, _CapturedDependency], ...]
 
     @classmethod
-    def capture(cls, registration: legacy._Registration) -> _CapturedRegistration:
+    def capture(cls, registration: _Registration) -> _CapturedRegistration:
         return cls(
-            tuple(
-                (name, getattr(registration, name))
-                for name in legacy._Registration.__slots__
-                if name not in ("dependencies", "_generic_mapping")
-            ),
+            tuple((name, getattr(registration, name)) for name in _Registration.__slots__ if name != "dependencies"),
             tuple((name, _CapturedDependency.capture(value)) for name, value in registration.dependencies.items()),
         )
 
-    def restore(self) -> legacy._Registration:
-        registration = object.__new__(legacy._Registration)
-        for name, value in self.values:
-            setattr(registration, name, value)
-        registration.dependencies = {name: value.restore() for name, value in self.dependencies}
-        registration._generic_mapping = None
-        return registration
+    def restore(self) -> _Registration:
+        return _Registration(
+            **dict(self.values),
+            dependencies={name: value.restore() for name, value in self.dependencies},
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -535,7 +527,7 @@ class _CapturedLayer:
     def capture(cls, layer: _Layer) -> _CapturedLayer:
         memo: dict[int, _CapturedRegistration] = {}
         registrations = []
-        for service, sources in layer.registry._registrations.items():
+        for service, sources in layer.registry.groups():
             captured = []
             for source in sources:
                 if id(source) not in memo:
@@ -555,13 +547,13 @@ class _CapturedLayer:
         return cls(tuple(values), tuple(registrations), tuple(layer.pre_configuration_states))
 
     def restore(self) -> _Layer:
-        registry = legacy._RegistrationStore()
-        memo: dict[int, legacy._Registration] = {}
+        registry = _RegistrationStore()
+        memo: dict[int, _Registration] = {}
         for service, sources in self.registrations:
             for source in sources:
                 if id(source) not in memo:
                     memo[id(source)] = source.restore()
-                registry._registrations[service].append(memo[id(source)])
+                registry.extend(service, (memo[id(source)],))
         return _Layer(
             **dict(self.values),
             registry=registry,
@@ -596,14 +588,3 @@ class _CapturedComposition:
             tuple(layer.restore() for layer in self.layers),
             tuple(_BoundaryBlueprint(**dict(values), layer=layer.restore()) for values, layer in self.boundaries),
         )
-
-
-def _clone_registry(source: legacy._RegistrationStore) -> legacy._RegistrationStore:
-    """Copy the registration index while sharing its declaration records."""
-
-    target = legacy._RegistrationStore()
-    target._registrations = defaultdict(
-        deque,
-        {service_type: deque(registrations) for service_type, registrations in source._registrations.items()},
-    )
-    return target

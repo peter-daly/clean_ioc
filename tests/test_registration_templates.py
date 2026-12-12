@@ -18,6 +18,7 @@ from clean_ioc import (
     ServiceGroup,
     Tag,
     Use,
+    _legacy,
     select,
 )
 from clean_ioc import component_filters as cf
@@ -269,6 +270,74 @@ def test_boundary_template_can_use_an_explicitly_imported_source():
     private.register_registration_template(for_each=Source, template=target_for)
     with builder.build() as container:
         assert container.resolve(Target).source is source
+
+
+def test_discovered_alias_and_private_generated_registration_survive_verified_composition(monkeypatch):
+    def forbid_legacy_registration(*args, **kwargs):
+        raise AssertionError("V2 composition used the legacy registration model")
+
+    monkeypatch.setattr(_legacy._Registration, "__init__", forbid_legacy_registration)
+    monkeypatch.setattr(_legacy._RegistrationStore, "__init__", forbid_legacy_registration)
+
+    t = TypeVar("t")
+
+    class GenericSource(Source, Generic[t]):
+        pass
+
+    class IntSource(GenericSource[int]):
+        def __init__(self, label: str = "original"):
+            self.label = label
+
+    class GeneratedTarget(Target):
+        def __init__(self, source: GenericSource[int]):
+            super().__init__(source)
+
+    builder = ContainerBuilder()
+    builder.register_subclasses(GenericSource, tags=[Tag("state", "original"), Tag("discovered")])
+    (source_id,) = builder.get_component_ids(IntSource)
+    builder.patch_component(
+        GenericSource[int],
+        source_id,
+        arguments={"label": "patched"},
+        lifespan="singleton",
+        tags=[Tag("state", "patched")],
+    )
+    builder.register(GenericSource[int], IntSource, name="named")
+    assert builder.get_component_ids(GenericSource[int]) == [source_id]
+    private = builder.create_boundary("workers", uses=[Use.root(GenericSource[int])], exposes=[Expose(Target)])
+    private.register_registration_template(
+        for_each=GenericSource[int],
+        template=lambda source: RegistrationTemplate(
+            Target,
+            GeneratedTarget,
+            arguments={"source": select(cf.with_id(source.id), require_one=True)},
+            lifespan="singleton",
+            tags=source.tags,
+        ),
+    )
+    (target_id,) = builder.get_component_ids(Target)
+
+    with builder.verify() as report, report.create_runtime() as parent, report.create_runtime() as other:
+        composition = present(report.composition)
+        target = parent.resolve(Target)
+        assert target.source is parent.resolve(IntSource)
+        assert isinstance(target.source, IntSource) and target.source.label == "patched"
+        assert other.resolve(Target).source is other.resolve(IntSource)
+        assert other.resolve(Target).source is not target.source
+        assert other.selected_registrations == parent.selected_registrations
+        generated = [item for item in parent.selected_registrations if item.id == target_id]
+        assert generated and all(item.tags == (Tag("state", "patched"), Tag("discovered")) for item in generated)
+        assert all(item.service_type is Target for item in generated)
+
+        override = ScopeBuilder(parent, composition=composition)
+        override.register(GenericSource[int], IntSource, arguments={"label": "overlay"}, lifespan="singleton")
+        sibling = ScopeBuilder(parent, composition=composition)
+        with override.build() as child, sibling.build() as unchanged:
+            assert child.resolve(IntSource).label == "overlay"
+            assert unchanged.resolve(IntSource) is target.source
+            assert child.resolve(Target) is unchanged.resolve(Target) is target
+            assert target_id in {item.id for item in child.selected_registrations}
+            assert parent.selected_registrations == unchanged.selected_registrations
 
 
 def test_open_source_rejected_and_closed_generic_source_supported():

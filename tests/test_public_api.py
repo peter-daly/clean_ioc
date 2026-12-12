@@ -15,6 +15,7 @@ from clean_ioc import (
     _dependencies,
     _legacy_configuration,
     arguments,
+    components,
     container,
     service_groups,
     tooling,
@@ -110,6 +111,7 @@ def test_package_root_has_one_compiled_container_surface():
 def test_container_keeps_importable_names_used_by_compilation():
     assert container.DerivedServices is service_groups.DerivedServices
     assert container.INJECT is arguments.INJECT
+    assert container.Lifespan is components.Lifespan is clean_ioc.Lifespan
     assert container.ParameterContext is arguments.ParameterContext
     assert container.PartialEdge is tooling.PartialEdge
     assert container.PartialNode is tooling.PartialNode

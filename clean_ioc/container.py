@@ -36,6 +36,8 @@ from functools import wraps as wraps
 from typing import Any, TypeVar, cast, get_args, get_origin, overload
 from uuid import UUID, uuid4, uuid5
 
+from funcie import always_true as _always_true
+from typetoolbox import get_subclasses as _get_subclasses
 from typetoolbox.generics import GenericTypeMap, get_generic_mapping, try_to_map_generic_args_to_specialization
 from typing_extensions import NoDefault, TypeAliasType, TypeForm
 from typing_extensions import Protocol as ExtensionsProtocol
@@ -49,7 +51,6 @@ from ._blueprint import (
     _Blueprint,
     _BoundaryBlueprint,
     _CapturedComposition,
-    _clone_registry,
     _collection_request,
     _DecoratorDefinition,
     _EntryPoint,
@@ -130,6 +131,7 @@ from ._registration_templates import (
     RegistrationTemplate,
     _RegistrationTemplateDefinition,
 )
+from ._registrations import _component_policy, _Lifespan, _Registration, _RegistrationStore
 from ._service_targets import _select_service_target as _select_service_target
 from .arguments import INJECT as INJECT
 from .arguments import REMOVE
@@ -147,7 +149,6 @@ from .components import (
     ComponentBuilder,
     ComponentFilter,
     ComponentKind,
-    Lifespan,
     LifespanPolicy,
     RootPolicy,
     RuntimeOwnerKind,
@@ -156,6 +157,7 @@ from .components import (
     all_components,
     default_component_filter,
 )
+from .components import Lifespan as Lifespan
 from .components import (
     _undecorated_component_view as _undecorated_component_view,
 )
@@ -164,6 +166,7 @@ from .components import (
 )
 from .generic_utils import (
     _bind_typevar_identities,
+    _get_target_generic_base,
     _positional_specializations,
     _project_service_type,
     _rebase_positional_alias,
@@ -174,8 +177,10 @@ from .generic_utils import (
     _typevars_in,
     constructor_type,
 )
+from .generic_utils import create_generic_decorator_type as _create_generic_decorator_type
 from .generic_utils import resolve_typevar_bindings as _resolve_factory_typevars
 from .instrumentation import _TIMED, Instrumentation, ResolutionProfiler
+from .metadata import Tag
 from .preferences import ComponentPreference, _validate_preference
 from .provider_maps import ProviderMapGroup
 from .providers import AsyncManagedProvider, AsyncProvider, ManagedProvider, Provider
@@ -350,37 +355,6 @@ def _filter_description(filter: ComponentFilter) -> str:
         return "<anonymous-filter>"
     module = getattr(filter, "__module__", None)
     return name if module in (None, "builtins") else f"{module}.{name}"
-
-
-_LEGACY_LIFESPANS: dict[Lifespan, legacy.Lifespan] = {
-    "transient": legacy.Lifespan.transient,
-    "per_resolution": legacy.Lifespan.per_resolution,
-    "scoped": legacy.Lifespan.scoped,
-    "singleton": legacy.Lifespan.singleton,
-}
-
-
-def _legacy_lifespan(lifespan: Lifespan) -> legacy.Lifespan:
-    try:
-        return _LEGACY_LIFESPANS[lifespan]
-    except (KeyError, TypeError) as error:
-        allowed = ", ".join(repr(value) for value in _LEGACY_LIFESPANS)
-        raise ValueError(f"lifespan must be one of {allowed}; got {lifespan!r}") from error
-
-
-def _component_lifespan(lifespan: legacy.Lifespan) -> Lifespan:
-    return lifespan.name
-
-
-def _component_policy(lifespan: LifespanPolicy, scope: ScopePolicy) -> legacy.Lifespan:
-    if scope not in ("current", "per_call", "task_per_call"):
-        raise ValueError(f"scope must be 'current', 'per_call' or 'task_per_call'; got {scope!r}")
-    if lifespan == "auto":
-        return legacy.Lifespan.scoped if scope != "current" else legacy.Lifespan.per_resolution
-    concrete = _legacy_lifespan(lifespan)
-    if scope != "current" and concrete is not legacy.Lifespan.scoped:
-        raise ValueError(f"scope={scope!r} requires lifespan='auto' or 'scoped'")
-    return concrete
 
 
 def _normalize_build_args(build_args: Mapping[str, Any] | None) -> Mapping[str, Any]:
@@ -1005,13 +979,13 @@ def _factory_result_annotation(factory: Callable[..., Any]) -> Any:
 
 
 def _specialized_factory_dependencies(
-    registration: legacy._Registration,
+    registration: _Registration,
     service_type: Any,
     explicit_specialization: object | None,
     *,
     capture_annotations: bool = True,
 ) -> tuple[dict[str, _Dependency], tuple[tuple[str, Any, Any], ...], Any]:
-    factory = cast(Callable[..., Any], registration.implementation)
+    factory = registration.implementation
     annotations = tuple(dependency.service_type for dependency in registration.dependencies.values())
     unsupported = sorted(
         {item for annotation in annotations for item in _unsupported_factory_type_parameters(annotation)}
@@ -1169,7 +1143,7 @@ def _specialized_factory_dependencies(
 
 
 def _specialized_fallback_dependencies(
-    registration: legacy._Registration, service_type: Any, *, capture_annotations: bool = True
+    registration: _Registration, service_type: Any, *, capture_annotations: bool = True
 ) -> tuple[dict[str, _Dependency], tuple[tuple[str, Any, Any], ...]]:
     implementation = registration.implementation
     if not getattr(implementation, "__parameters__", ()):
@@ -1206,7 +1180,7 @@ def _specialized_fallback_dependencies(
 def _unique_subclasses(base_type: type, filter: Callable[[type], bool]) -> tuple[type, ...]:
     found: list[type] = []
     seen: set[int] = set()
-    for subclass in legacy.get_subclasses(base_type, filter=filter):
+    for subclass in _get_subclasses(base_type, filter=filter):
         identity = id(subclass)
         if identity in seen:
             continue
@@ -1269,46 +1243,42 @@ class _RegistrationDiscovery:
     generic: bool
     ensure_import_modules: tuple[str, ...]
     include_children: bool
-    lifespan: legacy.Lifespan
+    lifespan: _Lifespan
     lifespan_policy: LifespanPolicy
     scope_policy: ScopePolicy
     subclass_type_filter: Callable[[type], bool]
     name: str | None
-    tags: tuple[legacy.Tag, ...]
+    tags: tuple[Tag, ...]
     when: ComponentFilter
     parent_precedence: int
     prefer: ComponentPreference | None
     groups: frozenset[ServiceGroup]
     origin: _Origin
-    registrations: dict[int, tuple[type, legacy._Registration]] = field(default_factory=dict)
+    registrations: dict[int, tuple[type, _Registration]] = field(default_factory=dict)
 
     def _filter(self, subclass: type) -> bool:
         if inspect.isabstract(subclass) or not self.subclass_type_filter(subclass):
             return False
         return not self.generic or not subclass.__name__.startswith("__DecoratedGeneric__")
 
-    def _index_subclass(
-        self, registry: legacy._RegistrationStore, subclass: type, service_type: Any
-    ) -> legacy._Registration:
+    def _index_subclass(self, registry: _RegistrationStore, subclass: type, service_type: Any) -> _Registration:
         cached = self.registrations.get(id(subclass))
         if cached is not None and cached[0] is subclass:
             registry.index_implementation(cached[1])
             return cached[1]
-        registration = registry.register_implementation(
-            service_type=service_type,
-            implementation=subclass,
+        registration = registry.register(
+            service_type,
+            subclass,
             lifespan=self.lifespan,
             name=self.name,
-            dependency_config={},
             tags=self.tags,
-            parent_node_filter=legacy.default_parent_node_filter,
         )
         self.registrations[id(subclass)] = (subclass, registration)
         return registration
 
     def materialize(
         self,
-        registry: legacy._RegistrationStore,
+        registry: _RegistrationStore,
         registration_when: dict[str, ComponentFilter],
         registration_preferences: dict[str, ComponentPreference | None],
         registration_parent_precedence: dict[str, int],
@@ -1326,7 +1296,7 @@ class _RegistrationDiscovery:
         for subclass in _unique_subclasses(self.base_type, filter):
             service_type: Any = self.base_type
             if self.generic:
-                service_type = legacy._get_target_generic_base(self.base_type, subclass)
+                service_type = _get_target_generic_base(self.base_type, subclass)
                 if service_type is None:
                     continue
             candidates.append((subclass, service_type))
@@ -1342,7 +1312,7 @@ class _RegistrationDiscovery:
                 definition_id=registration.id,
             )
 
-    def find_registration(self, service_type: Any, component_id: str) -> legacy._Registration | None:
+    def find_registration(self, service_type: Any, component_id: str) -> _Registration | None:
         candidates = (item[1] for item in self.registrations.values())
         for registration in candidates:
             if registration.service_type == service_type and registration.id == component_id:
@@ -2552,7 +2522,7 @@ def _specialize_decorator_implementation(
     if unresolved:
         raise ContainerBuildError(f"Unable to resolve decorator TypeVar(s) {', '.join(unresolved)}")
     specialization = cast(Any, decorator_type)[arguments[0] if len(arguments) == 1 else arguments]
-    return legacy.create_generic_decorator_type(specialization)
+    return _create_generic_decorator_type(specialization)
 
 
 def _decorator_result_matches_service(result_type: Any, service_type: Any) -> bool:
@@ -2583,7 +2553,7 @@ def _materialize_decorator(
     if isinstance(source, type) and GenericTypeMap(source).is_mapping_generic():
         projected = try_to_map_generic_args_to_specialization(source, implementation_type)
         if GenericTypeMap(projected).is_mapping_specialized():
-            source = legacy.create_generic_decorator_type(cast(type, projected))
+            source = _create_generic_decorator_type(cast(type, projected))
     try:
         dependencies = _set_up_dependencies(
             source,
@@ -2933,7 +2903,7 @@ def _materialize_generated_decorator(
                 if any(_typevar_identities(argument) for argument in arguments):
                     raise _GeneratedDecoratorValidationError("Unresolved decorator implementation parameters")
                 alias = cast(Any, origin)[arguments[0] if len(arguments) == 1 else arguments]
-                implementation = legacy.create_generic_decorator_type(alias)
+                implementation = _create_generic_decorator_type(alias)
         elif _analysis_active():
             result_type = _resolve_typevar_identities(_factory_result_annotation(source), bindings)
             if result_type not in (Any, inspect.Signature.empty):
@@ -3018,7 +2988,7 @@ class _CompiledDecorator:
 
 @dataclass(frozen=True, slots=True)
 class _RegistrationStep(_Step):
-    registration: legacy._Registration | _RuntimeRegistration
+    registration: _Registration | _RuntimeRegistration
     source_service_type: Any
     owner_token: str
     component: Component
@@ -3339,11 +3309,11 @@ class _SingletonRegistrationStep(_RegistrationStep):
         return value
 
 
-_REGISTRATION_STEP_TYPES: dict[legacy.Lifespan, type[_RegistrationStep]] = {
-    legacy.Lifespan.transient: _TransientRegistrationStep,
-    legacy.Lifespan.per_resolution: _PerResolutionRegistrationStep,
-    legacy.Lifespan.scoped: _ScopedRegistrationStep,
-    legacy.Lifespan.singleton: _SingletonRegistrationStep,
+_REGISTRATION_STEP_TYPES: dict[_Lifespan, type[_RegistrationStep]] = {
+    _Lifespan.transient: _TransientRegistrationStep,
+    _Lifespan.per_resolution: _PerResolutionRegistrationStep,
+    _Lifespan.scoped: _ScopedRegistrationStep,
+    _Lifespan.singleton: _SingletonRegistrationStep,
 }
 
 
@@ -3511,8 +3481,6 @@ class _ObservedPerResolutionStep(_ObservedRegistrationMixin, _PerResolutionRegis
 
 class _ObservedScopedCacheMixin:
     __slots__ = ()
-
-    registration: legacy._Registration
 
     def resolve(self, context: _RuntimeResolutionContext) -> Any:
         return _observed_cached_resolve(cast(_RegistrationStep, self), context, scoped=True)
@@ -3716,14 +3684,6 @@ def _check_overlay_container_inputs(plan: _ExecutionPlan, parent: Scope | None) 
         )
 
 
-def _registration_activation(registration: legacy._Registration) -> ComponentActivation:
-    if registration.is_instance:
-        return ComponentActivation.instance
-    if constructor_type(registration.implementation) is not None:
-        return ComponentActivation.constructor
-    return ComponentActivation.factory
-
-
 def _callable_activation(implementation: Any) -> ComponentActivation:
     return (
         ComponentActivation.constructor if constructor_type(implementation) is not None else ComponentActivation.factory
@@ -3773,7 +3733,7 @@ def _provider_target_collection(target: Any) -> tuple[type, Any] | None:
 @dataclass(frozen=True, slots=True)
 class _CompilerFrame:
     label: Any
-    lifespan: legacy.Lifespan
+    lifespan: _Lifespan
     owner_token: str
     kind: ComponentKind
     component: Component
@@ -3784,7 +3744,7 @@ class _EligibilityPreview:
     id: str
     service_type: Any
     name: str | None
-    tags: tuple[legacy.Tag, ...]
+    tags: tuple[Tag, ...]
     parent: Component | None
 
     @property
@@ -3807,7 +3767,7 @@ class _CompiledCandidate:
     source_layer: _Layer | None = None
     parent_precedence: int | None = None
     preference: ComponentPreference | None = None
-    preference_view: tuple[Any, str | None, tuple[legacy.Tag, ...]] | None = None
+    preference_view: tuple[Any, str | None, tuple[Tag, ...]] | None = None
     is_fallback: bool = False
 
 
@@ -3817,7 +3777,7 @@ _ScalarDefinitionTier = typing.Literal["exact", "pattern", "open"]
 @dataclass(frozen=True, slots=True)
 class _ScalarCandidateDetails:
     definition: Any
-    source_registration: legacy._Registration
+    source_registration: _Registration
     source_request: Any
     tier: _ScalarDefinitionTier
 
@@ -3861,7 +3821,7 @@ def _scalar_generic_binding(request: Any, bindings: GenericTypeMap) -> Any:
     return request
 
 
-def _scalar_source_binding(registration: legacy._Registration, request: Any) -> Any:
+def _scalar_source_binding(registration: _Registration, request: Any) -> Any:
     """Use a service key only when the conversion preserves the source specialization."""
     service = registration.service_type
     source = get_origin(request) or request
@@ -3925,7 +3885,7 @@ def _frame_description(frame: _CompilerFrame, name: Callable[[Any], str] = quali
     label = name(frame.label)
     if frame.kind is ComponentKind.pre_configuration:
         return f"Pre-configuration {label}"
-    owner = "Singleton" if frame.lifespan == legacy.Lifespan.singleton else "Scoped"
+    owner = "Singleton" if frame.lifespan == _Lifespan.singleton else "Scoped"
     return f"{owner} {label}"
 
 
@@ -3935,7 +3895,7 @@ class _InvariantSubplan:
     step: _Step
     # Retain the actual registrations, including unselected alternatives. Identity
     # keys must not be recycled, and a cache hit must not conceal a stack cycle.
-    registrations: tuple[legacy._Registration, ...]
+    registrations: tuple[_Registration, ...]
 
 
 class _ActivationTemplateCache:
@@ -5782,7 +5742,7 @@ def _observe_execution_plan(
                 occurrence if occurrence is not None and current_path(occurrence) is not None else step.component
             )
             path = current_path(current_component)
-            if path is not None and step.registration.lifespan != legacy.Lifespan.transient:
+            if path is not None and step.registration.lifespan != _Lifespan.transient:
                 sharing_by_path[path] = (
                     f"owner:{step.owner_token}:{step.registration.lifespan.name}:{step.registration.id}"
                 )
@@ -5990,7 +5950,7 @@ class _BuilderBase:
         composition_layer: str | None = None,
     ) -> None:
         self.id = str(uuid4())
-        self._registration_store = legacy._RegistrationStore()
+        self._registration_store = _RegistrationStore()
         self._owner_token = owner_token or str(uuid4())
         self._bundle_container_id = self._owner_token
         self._bundle_scope_id = self.id
@@ -6062,7 +6022,7 @@ class _BuilderBase:
             boundary._uses = ()
             boundary._exposes = ()
             boundary._built = True
-        self._registration_store = cast(legacy._RegistrationStore, None)
+        self._registration_store = cast(_RegistrationStore, None)
         for name in (
             "_registration_when",
             "_candidate_when",
@@ -6519,7 +6479,7 @@ class _BuilderBase:
         )
 
     def _layer(self, budget_state: _BudgetState | None = None) -> _Layer:
-        registry = _clone_registry(self._registration_store)
+        registry = self._registration_store.copy()
         registration_when = dict(self._registration_when)
         registration_preferences = dict(self._registration_preferences)
         registration_parent_precedence = dict(self._registration_parent_precedence)
@@ -6531,7 +6491,7 @@ class _BuilderBase:
         # snapshot. This keeps declaration order from changing discovery results.
         ensured_import_modules = _ensure_discovery_imports(self._registration_discoveries, budget_state)
 
-        discovered = legacy._RegistrationStore()
+        discovered = _RegistrationStore()
         for rule in self._registration_discoveries:
             if _analysis_active():
                 _verify_check(
@@ -6552,9 +6512,9 @@ class _BuilderBase:
                 service_groups,
                 budget_state,
             )
-        for service_type, registrations in discovered._registrations.items():
+        for service_type, registrations in discovered.groups():
             # Explicit composition always precedes convention-based discovery.
-            registry._registrations[service_type].extend(registrations)
+            registry.extend(service_type, registrations)
 
         return _Layer(
             registry=registry,
@@ -6662,7 +6622,7 @@ class _BuilderBase:
         scope: ScopePolicy = "current",
         name: str | None = None,
         arguments: Mapping[str, Any] | None = None,
-        tags: Iterable[legacy.Tag] | None = None,
+        tags: Iterable[Tag] | None = None,
         when: ComponentFilter = all_components,
         candidate_when: ComponentFilter | None = None,
         parent_precedence: int = 0,
@@ -6698,8 +6658,8 @@ class _BuilderBase:
                     raise TypeError("contributes keys must be ProviderMapGroup instances")
                 normalized_contributions[group] = contribution_key
         is_union = get_origin(service_type) in (typing.Union, types.UnionType)
-        # Both legacy paths use the same constructor activator for classes, but
-        # the factory path registers only the requested key, not the implementation.
+        # A union's implementation activates through the factory path so only
+        # the union service key is indexed.
         activation_factory = implementation_type if is_union and factory is None else factory
         if (
             (is_union or is_new_type(service_type))
@@ -6710,7 +6670,7 @@ class _BuilderBase:
             activation_factory = _missing_activation_factory
         instance_implementation_type = None if instance is None else _static_instance_implementation_type(instance)
         registration = self._registration_store.register(
-            cast(type[TService], service_type),
+            service_type,
             implementation_type,
             factory=activation_factory,
             instance=instance,
@@ -6718,8 +6678,6 @@ class _BuilderBase:
             name=name,
             dependency_config=_arguments_to_dependency_config(arguments),
             tags=tags,
-            parent_node_filter=legacy.default_parent_node_filter,
-            is_root_owned_instance=True,
         )
         component_id = registration.id
         self._registration_when[component_id] = when
@@ -6759,7 +6717,7 @@ class _BuilderBase:
         scope: ScopePolicy = "current",
         name: str | None = None,
         arguments: Mapping[str, Any] | None = None,
-        tags: Iterable[legacy.Tag] | None = None,
+        tags: Iterable[Tag] | None = None,
         when: ComponentFilter = all_components,
         candidate_when: ComponentFilter | None = None,
         parent_precedence: int = 0,
@@ -6805,7 +6763,7 @@ class _BuilderBase:
         scope: ScopePolicy = "current",
         name: str | None = None,
         arguments: Mapping[str, Any] | None = None,
-        tags: Iterable[legacy.Tag] | None = None,
+        tags: Iterable[Tag] | None = None,
         when: ComponentFilter = all_components,
         candidate_when: ComponentFilter | None = None,
         parent_precedence: int = 0,
@@ -6904,7 +6862,7 @@ class _BuilderBase:
         arguments: Mapping[str, Any] | None = None,
         lifespan: LifespanPolicy | None = None,
         scope: ScopePolicy | object = _SCOPE_UNSET,
-        tags: Iterable[legacy.Tag] | None = None,
+        tags: Iterable[Tag] | None = None,
         parent_precedence: int | None = None,
         prefer: ComponentPreference | None | _Undefined = Undefined,
     ) -> None:
@@ -6932,54 +6890,36 @@ class _BuilderBase:
             raise ValueError(f"Provider-map registrations cannot use scope={new_scope!r}")
         dependency_config = None if arguments is None else _arguments_to_dependency_config(arguments, allow_remove=True)
         try:
-            self._registration_store.patch_registration(
-                cast(type, service_type),
-                component_id,
-                dependency_config=dependency_config,
-                lifespan=effective_lifespan,
-                tags=tags,
-            )
-            self._registration_policies[component_id] = (new_lifespan, new_scope)
-            if parent_precedence is not None:
-                self._registration_parent_precedence[component_id] = parent_precedence
-            if prefer is not Undefined:
-                self._registration_preferences[component_id] = prefer
-            return
+            registration = self._registration_store.find_declaration(service_type, component_id)
+            if registration is not None:
+                registration.patch(dependency_config=dependency_config, lifespan=effective_lifespan, tags=tags)
         except KeyError:
-            pass
-
-        declared_service_type = next(
-            (
-                candidate
-                for candidate, registrations in self._registration_store._registrations.items()
-                if _composition_type(candidate) == service_type
-                and any(item.id == component_id for item in registrations)
-            ),
-            None,
-        )
-        if declared_service_type is not None:
-            self._registration_store.patch_registration(
-                declared_service_type,
-                component_id,
-                dependency_config=dependency_config,
-                lifespan=effective_lifespan,
-                tags=tags,
+            # Preserve the alias lookup and retry after a KeyError from the exact-key path.
+            registration = None
+        patched = registration is not None
+        if registration is None:
+            key = next(
+                (
+                    candidate
+                    for candidate, registrations in self._registration_store.groups()
+                    if _composition_type(candidate) == service_type
+                    and any(item.id == component_id for item in registrations)
+                ),
+                None,
             )
-            self._registration_policies[component_id] = (new_lifespan, new_scope)
-            if parent_precedence is not None:
-                self._registration_parent_precedence[component_id] = parent_precedence
-            if prefer is not Undefined:
-                self._registration_preferences[component_id] = prefer
-            return
-
-        registration = next(
-            (
-                candidate
-                for rule in self._registration_discoveries
-                if (candidate := rule.find_registration(service_type, component_id)) is not None
-            ),
-            None,
-        )
+            if key is not None:
+                registration = self._registration_store.find_declaration(key, component_id)
+                if registration is None:
+                    raise KeyError(f"No registration found for {key} with ID {component_id}")
+        if registration is None:
+            registration = next(
+                (
+                    candidate
+                    for rule in self._registration_discoveries
+                    if (candidate := rule.find_registration(service_type, component_id)) is not None
+                ),
+                None,
+            )
         if registration is None:
             boundaries = tuple(boundary._snapshot() for boundary in self._boundaries)
             installed_private = next(
@@ -7023,11 +6963,8 @@ class _BuilderBase:
                         path=(private, qualified_name(service_type)),
                     )
             raise KeyError(f"No component found for {service_type} with ID {component_id}")
-        registration.patch(
-            dependency_config=dependency_config,
-            lifespan=effective_lifespan,
-            tags=tags,
-        )
+        if not patched:
+            registration.patch(dependency_config=dependency_config, lifespan=effective_lifespan, tags=tags)
         self._registration_policies[component_id] = (new_lifespan, new_scope)
         if parent_precedence is not None:
             self._registration_parent_precedence[component_id] = parent_precedence
@@ -7223,7 +7160,7 @@ class _BuilderBase:
         arguments: Mapping[str, Any] | None = None,
         position: int = 0,
         name: str | None = None,
-        tags: Iterable[legacy.Tag] | None = None,
+        tags: Iterable[Tag] | None = None,
     ) -> str:
         self._assert_mutable()
         service_type = _composition_type(service_type)
@@ -7278,7 +7215,7 @@ class _BuilderBase:
         position: int | object = _DECORATOR_UNSET,
         when: ComponentFilter | None = None,
         name: str | None | object = _DECORATOR_UNSET,
-        tags: Iterable[legacy.Tag] | None = None,
+        tags: Iterable[Tag] | None = None,
     ) -> None:
         self._assert_mutable()
         service_type = _composition_type(service_type)
@@ -7367,7 +7304,7 @@ class _BuilderBase:
         *,
         target: typing.Literal["container", "scoped"],
         name: str | None = None,
-        tags: Iterable[legacy.Tag] | None = None,
+        tags: Iterable[Tag] | None = None,
         binding: str | None = None,
         when: ComponentFilter | None = None,
     ) -> _BuilderBase:
@@ -7382,7 +7319,7 @@ class _BuilderBase:
         if when is not None and (not callable(when) or binding is None):
             raise ValueError("a conditional slot requires a callable when and an explicit binding")
         captured_tags = tuple(tags or ())
-        if not all(isinstance(tag, legacy.Tag) for tag in captured_tags):
+        if not all(isinstance(tag, Tag) for tag in captured_tags):
             raise TypeError("slot tags must contain Tag values")
         service_type = _composition_type(service_type)
         origin = self._definition_origin("container-slot" if target == "container" else "scope-slot", None)
@@ -7418,9 +7355,9 @@ class _BuilderBase:
         include_children: bool = False,
         lifespan: LifespanPolicy = "auto",
         scope: ScopePolicy = "current",
-        subclass_type_filter: Callable[[type], bool] = legacy.always_true,
+        subclass_type_filter: Callable[[type], bool] = _always_true,
         name: str | None = None,
-        tags: Iterable[legacy.Tag] | None = None,
+        tags: Iterable[Tag] | None = None,
         when: ComponentFilter = all_components,
         parent_precedence: int = 0,
         prefer: ComponentPreference | None = None,

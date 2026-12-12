@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import types
-from collections import defaultdict, deque
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, fields, replace
 from typing import Any
@@ -17,13 +16,13 @@ from . import container as _container
 from ._activation import Activator
 from ._blueprint import (
     _Blueprint,
-    _clone_registry,
     _Layer,
     _PreConfigurationState,
     _SlotInput,
     _ValidationRuleDefinition,
 )
 from ._decorator_templates import RegistrationInfo
+from ._registrations import _Lifespan, _Registration
 from .components import Component, ComponentActivation, ComponentKind, _ComponentGraph
 from .generic_utils import constructor_type
 from .selection_census import DefinitionReference
@@ -237,7 +236,7 @@ class _RuntimeRegistration:
     service_type: Any
     implementation: Any
     activator_class: type[Activator]
-    lifespan: legacy.Lifespan
+    lifespan: _Lifespan
 
 
 @dataclass(frozen=True, slots=True)
@@ -285,9 +284,7 @@ def _release_execution_composition(plan: _ExecutionPlan) -> None:
         elif issubclass(type(value), executable):
             component = getattr(value, "component", None)
             if component is not None and component._graph is plan.graph:
-                if isinstance(value, _container._RegistrationStep) and isinstance(
-                    value.registration, legacy._Registration
-                ):
+                if isinstance(value, _container._RegistrationStep) and isinstance(value.registration, _Registration):
                     source = value.registration
                     reduced = registrations.get(id(source))
                     if reduced is None:
@@ -627,7 +624,7 @@ def _anchored_singletons(
     )
     for root in all_plans:
         for step in _iter_registration_steps(root.step):
-            if step.registration.lifespan == legacy.Lifespan.singleton:
+            if step.registration.lifespan == _Lifespan.singleton:
                 anchored.setdefault(
                     (step.registration.id, _container._runtime_type_key(step.source_service_type)),
                     step,
@@ -705,15 +702,7 @@ def _prune_orphan_registrations(plan: _PlanSet) -> _PlanSet:
         }
         if not orphan_ids:
             return layer
-        registry = _clone_registry(layer.registry)
-        registry._registrations = defaultdict(
-            deque,
-            {
-                service: kept
-                for service, registrations in registry._registrations.items()
-                if (kept := deque(item for item in registrations if item.id not in orphan_ids))
-            },
-        )
+        registry = layer.registry.without(orphan_ids, drop_empty=True)
 
         def without(mapping: Mapping[str, Any]) -> dict[str, Any]:
             return {key: value for key, value in mapping.items() if key not in orphan_ids}

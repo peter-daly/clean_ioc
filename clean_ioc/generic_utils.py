@@ -2,6 +2,7 @@ import inspect
 import types
 from collections import deque
 from collections.abc import Callable, Iterator
+from functools import cache
 from itertools import combinations
 from typing import (
     Any,
@@ -17,12 +18,42 @@ from typing import (
     get_origin,
 )
 
-from typetoolbox.generics import GenericTypeMap
+from typetoolbox.generics import GenericTypeMap, get_generic_bases, try_to_map_generic_args_to_specialization
 
 from .type_aliases import TypeAliasNormalizationError, normalize_type_alias
 
 TypingGenericAlias = (_GenericAlias, _SpecialGenericAlias, types.GenericAlias)
 GenericDefinitionClasses = (Generic, Protocol)
+
+
+@cache
+def create_generic_decorator_type(concrete_decorator: type):
+    # Memoised: minting a fresh class per call leaks — dynamically created
+    # classes end up pinned for the life of the process by typing's
+    # parameterisation caches (and, before typetoolbox held its GenericTypeMap
+    # cache weakly, by that too), so every register_generic_decorator call on
+    # a new container grew the heap by thousands of classes. The generated
+    # class is a pure template (never mutated after creation), so one per
+    # concrete decorator serves every container in the process.
+    return types.new_class(
+        f"__DecoratedGeneric__{concrete_decorator.__name__}",
+        (concrete_decorator,),
+        {},
+        exec_body=lambda namespace: namespace.update({"__clean_ioc_decorator_type__": concrete_decorator}),
+    )
+
+
+def _get_target_generic_base(generic_service_type: type, subclass: type):
+    return next(
+        (
+            try_to_map_generic_args_to_specialization(b, subclass)
+            for b in get_generic_bases(
+                subclass,
+                lambda t: getattr(t, "__origin__", None) == generic_service_type,
+            )
+        ),
+        None,
+    )
 
 
 def constructor_type(implementation: Any) -> type | None:

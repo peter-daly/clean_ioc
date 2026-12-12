@@ -188,33 +188,32 @@ def _census_inventory(blueprint: _Blueprint) -> tuple[tuple[DefinitionReference,
         )
 
     for layer in (*reversed(blueprint.layers), *(boundary.layer for boundary in blueprint.boundaries)):
-        for registrations in layer.registry._registrations.values():
-            for registration in registrations:
-                if registration.id in seen:
-                    continue
-                implementation = (
-                    layer.instance_implementation_types.get(registration.id, type(registration.implementation))
-                    if registration.is_instance
-                    else registration.implementation
-                )
-                kind = (
-                    "generated-registration"
-                    if registration.id in layer.generated_registrations
-                    else "registration-pattern"
-                    if registration.id in layer.pattern_ids
-                    else "provider-map"
-                    if registration.id in layer.provider_maps
-                    else "registration"
-                )
-                add(
-                    registration.id,
-                    kind,
-                    registration.service_type,
-                    implementation,
-                    registration.name,
-                    blueprint.registration_origin(registration.id, layer),
-                    boundary=blueprint.registration_area(layer),
-                )
+        for registration in layer.registry.registrations():
+            if registration.id in seen:
+                continue
+            implementation = (
+                layer.instance_implementation_types.get(registration.id, type(registration.implementation))
+                if registration.is_instance
+                else registration.implementation
+            )
+            kind = (
+                "generated-registration"
+                if registration.id in layer.generated_registrations
+                else "registration-pattern"
+                if registration.id in layer.pattern_ids
+                else "provider-map"
+                if registration.id in layer.provider_maps
+                else "registration"
+            )
+            add(
+                registration.id,
+                kind,
+                registration.service_type,
+                implementation,
+                registration.name,
+                blueprint.registration_origin(registration.id, layer),
+                boundary=blueprint.registration_area(layer),
+            )
         for decorator in layer.decorators:
             add(
                 decorator.id,
