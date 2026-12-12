@@ -23,6 +23,7 @@ from typing import (
     Protocol,
     TypeVar,
     _GenericAlias,  # type: ignore
+    cast,
     get_args,
     get_origin,
     get_type_hints,
@@ -1365,11 +1366,64 @@ class _DecoratorStore:
             yield decorator
 
 
-class _Registry:
+class _RegistrationStore:
     def __init__(self):
         self._registrations: dict[type, deque[_Registration]] = defaultdict(deque)
-        self._decorators: dict[type, _DecoratorStore] = defaultdict(_DecoratorStore)
-        self._pre_configurations: dict[type, deque[PreConfiguration]] = defaultdict(deque)
+
+    def register(
+        self,
+        service_type: type[TService],
+        implementation_type: type[TService] | None,
+        *,
+        factory: Callable[..., TService] | None,
+        instance: TService | None,
+        lifespan: Lifespan,
+        name: str | None,
+        dependency_config: DependencyConfig,
+        tags: Iterable[Tag] | None,
+        parent_node_filter: NodeFilter,
+        is_root_owned_instance: bool,
+    ) -> _Registration:
+        if instance is not None:
+            return self.register_instance(
+                service_type=service_type,
+                instance=instance,
+                lifespan=lifespan,
+                name=name,
+                tags=tags,
+                dependency_config=dependency_config,
+                parent_node_filter=parent_node_filter,
+                is_root_owned_instance=is_root_owned_instance,
+            )
+        if factory is not None:
+            return self.register_factory(
+                service_type=service_type,
+                factory=factory,
+                lifespan=lifespan,
+                name=name,
+                tags=tags,
+                dependency_config=dependency_config,
+                parent_node_filter=parent_node_filter,
+            )
+        if implementation_type is not None:
+            return self.register_implementation(
+                service_type=service_type,
+                implementation=implementation_type,
+                lifespan=lifespan,
+                name=name,
+                tags=tags,
+                dependency_config=dependency_config,
+                parent_node_filter=parent_node_filter,
+            )
+
+        return self.register_concrete(
+            service_type=service_type,
+            lifespan=lifespan,
+            name=name,
+            tags=tags,
+            dependency_config=dependency_config,
+            parent_node_filter=parent_node_filter,
+        )
 
     def register_implementation(
         self,
@@ -1393,9 +1447,12 @@ class _Registry:
             tags=tags,
         )
 
-        self._registrations[service_type].appendleft(registration)
-        self._registrations[implementation].appendleft(registration)
+        self.index_implementation(registration)
         return registration
+
+    def index_implementation(self, registration: _Registration) -> None:
+        self._registrations[registration.service_type].appendleft(registration)
+        self._registrations[cast(type, registration.implementation)].appendleft(registration)
 
     def register_concrete(
         self,
@@ -1512,6 +1569,16 @@ class _Registry:
             tags=tags,
         )
 
+    def get_registrations(self, service_type: type):
+        return self._registrations[service_type]
+
+
+class _Registry(_RegistrationStore):
+    def __init__(self):
+        super().__init__()
+        self._decorators: dict[type, _DecoratorStore] = defaultdict(_DecoratorStore)
+        self._pre_configurations: dict[type, deque[PreConfiguration]] = defaultdict(deque)
+
     def register_decorator(
         self,
         *,
@@ -1556,9 +1623,6 @@ class _Registry:
 
         for st in service_types:
             self._pre_configurations[st].appendleft(pre_configuration)  # ty:ignore[invalid-argument-type]
-
-    def get_registrations(self, service_type: type):
-        return self._registrations[service_type]
 
     def get_pre_configurations(self, service_type: type):
         return self._pre_configurations[service_type]
@@ -2202,7 +2266,7 @@ class Scope:
             container.register(AppConfig, instance=config)
             ```
         """
-        return self._register(
+        return self._registry.register(
             service_type,
             implementation_type,
             factory=factory,
@@ -2212,61 +2276,8 @@ class Scope:
             dependency_config=dependency_config,
             tags=tags,
             parent_node_filter=parent_node_filter,
+            is_root_owned_instance=isinstance(self, Container),
         ).id
-
-    def _register(
-        self,
-        service_type: type[TService],
-        implementation_type: type[TService] | None,
-        *,
-        factory: Callable[..., TService] | None,
-        instance: TService | None,
-        lifespan: Lifespan,
-        name: str | None,
-        dependency_config: DependencyConfig,
-        tags: Iterable[Tag] | None,
-        parent_node_filter: NodeFilter,
-    ) -> _Registration:
-        if instance is not None:
-            return self._registry.register_instance(
-                service_type=service_type,
-                instance=instance,
-                lifespan=lifespan,
-                name=name,
-                tags=tags,
-                dependency_config=dependency_config,
-                parent_node_filter=parent_node_filter,
-                is_root_owned_instance=isinstance(self, Container),
-            )
-        if factory is not None:
-            return self._registry.register_factory(
-                service_type=service_type,
-                factory=factory,
-                lifespan=lifespan,
-                name=name,
-                tags=tags,
-                dependency_config=dependency_config,
-                parent_node_filter=parent_node_filter,
-            )
-        if implementation_type is not None:
-            return self._registry.register_implementation(
-                service_type=service_type,
-                implementation=implementation_type,
-                lifespan=lifespan,
-                name=name,
-                tags=tags,
-                dependency_config=dependency_config,
-                parent_node_filter=parent_node_filter,
-            )
-
-        return self._registry.register_concrete(
-            service_type=service_type,
-            lifespan=lifespan,
-            name=name,
-            tags=tags,
-            dependency_config=dependency_config,
-            parent_node_filter=parent_node_filter,
-        )
 
     def patch_registration(
         self,
@@ -2605,6 +2616,19 @@ def type_expected_to_be_scoped(service_type: type, name: str | None):
     return raise_error
 
 
+def _get_target_generic_base(generic_service_type: type, subclass: type):
+    return next(
+        (
+            try_to_map_generic_args_to_specialization(b, subclass)
+            for b in get_generic_bases(
+                subclass,
+                lambda t: getattr(t, "__origin__", None) == generic_service_type,
+            )
+        ),
+        None,
+    )
+
+
 class Container(Scope):
     def __init__(self):
         super().__init__()
@@ -2638,19 +2662,6 @@ class Container(Scope):
 
         return ids
 
-    @staticmethod
-    def _get_target_generic_base(generic_service_type: type, subclass: type):
-        return next(
-            (
-                try_to_map_generic_args_to_specialization(b, subclass)
-                for b in get_generic_bases(
-                    subclass,
-                    lambda t: getattr(t, "__origin__", None) == generic_service_type,
-                )
-            ),
-            None,
-        )
-
     def register_generic_subclasses(
         self,
         generic_service_type: type,
@@ -2672,7 +2683,7 @@ class Container(Scope):
         full_type_filter = ~is_abstract & ~name_starts_with("__DecoratedGeneric__") & subclass_type_filter
         subclasses = get_subclasses(generic_service_type, filter=full_type_filter)
         for subclass in subclasses:
-            target_generic_base = self._get_target_generic_base(generic_service_type, subclass)
+            target_generic_base = _get_target_generic_base(generic_service_type, subclass)
             if target_generic_base:
                 reg_id = self.register(
                     target_generic_base,
@@ -2767,7 +2778,7 @@ class Container(Scope):
         processed_target_generic_bases = set()
 
         for subclass in subclasses:
-            target_generic_base = self._get_target_generic_base(generic_service_type, subclass)
+            target_generic_base = _get_target_generic_base(generic_service_type, subclass)
             if target_generic_base:
                 if target_generic_base in processed_target_generic_bases:
                     continue

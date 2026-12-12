@@ -110,8 +110,8 @@ def test_known_contract_failures_are_transactional_and_use_registered_service():
     assert re.search("service group 'services'", invalid_102_result.to_text())
     with pytest.raises(TypeError, match="ServiceGroup"):
         builder.register(Service, groups=cast(list[ServiceGroup], [object()]))
-    assert not any(builder._composition._registry.get_registrations(Service))
-    assert not any(builder._composition._registry.get_registrations(Other))
+    assert not any(builder._registration_store.get_registrations(Service))
+    assert not any(builder._registration_store.get_registrations(Other))
     assert not memberships(builder)
 
     valid = builder.register(Service, Implementation, groups=[service_group])
@@ -258,7 +258,7 @@ def test_subclass_and_generic_discovery_include_fallback_membership():
     builder.register_subclasses(GenericService, groups=(x for x in (generic_group,)))
     builder.register_fallback(GenericService, Fallback, groups=(x for x in (generic_group,)))
     layer = builder._layer()
-    simple_ids = [item.id for item in layer.registry.get_registrations(Service) if item.id not in layer.internal_ids]
+    simple_ids = [item.id for item in layer.registry.get_registrations(Service)]
     generic_ids = [item.id for item in layer.registry.get_registrations(GenericService[Command])]
     fallback_ids = [item.id for item in layer.registry.get_registrations(GenericService)]
     assert simple_ids and all(layer.service_groups[item] == frozenset({simple_group}) for item in simple_ids)

@@ -3,7 +3,7 @@
 import gc
 import weakref
 from collections.abc import Mapping
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 from dataclasses import fields
 from typing import Generic, TypeVar, get_type_hints
 
@@ -48,6 +48,98 @@ def builder():
 
 def forbid(*args, **kwargs):
     raise AssertionError("An analysis owner or finalizer was constructed during execution")
+
+
+@pytest.mark.parametrize("operation", ["build", "verify"])
+def test_builders_compile_without_a_v1_container(monkeypatch, operation):
+    item = TypeVar("item")
+
+    class Handler(Generic[item]):
+        pass
+
+    class LeafHandler(Handler[Leaf]):
+        def __init__(self, label: str = ""):
+            self.label = label
+
+    class Endpoint:
+        def __init__(self, handler: Handler[Leaf]):
+            self.handler = handler
+
+    def prevent_v1_container(*args, **kwargs):
+        raise AssertionError("A V1 container was constructed by a builder")
+
+    monkeypatch.setattr(compiler.legacy.Container, "__init__", prevent_v1_container)
+    source = ContainerBuilder().set_provider_roots(())
+    composition = source.retain_composition()
+    leaf = Leaf()
+    leaf_id = source.register(Leaf, instance=leaf)
+    boundary = source.create_boundary("private", exposes=(Expose(Endpoint),))
+    endpoint_id = boundary.register(Endpoint)
+    boundary.register_subclasses(Handler)
+    handler_id = boundary.get_component_id(Handler[Leaf])
+    assert handler_id is not None
+    assert boundary.get_component_ids(LeafHandler) == [handler_id]
+    boundary.patch_component(Handler[Leaf], handler_id, arguments={"label": "patched"})
+    assert source.get_component_ids(Endpoint) == [endpoint_id]
+    assert not source.has_component(Handler[Leaf])
+
+    with ExitStack() as stack:
+
+        def compile_runtime(builder):
+            if operation == "verify":
+                report = stack.enter_context(builder.verify())
+                assert report.is_valid, report.to_text()
+                return report.create_runtime()
+            return stack.enter_context(builder.build())
+
+        parent = compile_runtime(source)
+        assert {component.id for component in parent.components} == {leaf_id, endpoint_id}
+        assert {record.id for record in parent.selected_registrations} == {leaf_id, endpoint_id, handler_id}
+        handler = parent.resolve(Endpoint).handler
+        assert isinstance(handler, LeafHandler)
+        assert handler.label == "patched"
+        assert source._registration_store is boundary._registration_store is None
+
+        overlay = ScopeBuilder(parent, composition=composition).set_provider_roots(())
+        service_id = overlay.register(Service)
+        assert overlay.get_component_ids(Leaf) == [leaf_id]
+        child = compile_runtime(overlay)
+        assert {component.id for component in child.components} == {leaf_id, endpoint_id, service_id}
+        assert {record.id for record in child.selected_registrations} == {leaf_id, endpoint_id, handler_id, service_id}
+        assert child.resolve(Service).leaf is parent.resolve(Leaf) is leaf
+        inherited_handler = child.resolve(Endpoint).handler
+        assert isinstance(inherited_handler, LeafHandler)
+        assert inherited_handler.label == "patched"
+        assert overlay._registration_store is None
+
+
+def test_declaration_order_and_lookup_keys_survive_inspection_and_build():
+    class Contract:
+        pass
+
+    class Implementation(Contract):
+        pass
+
+    source = ContainerBuilder().set_provider_roots(())
+    implementation_id = source.register(Contract, Implementation)
+    factory_id = source.register(Contract, factory=Implementation)
+    instance = Implementation()
+    instance_id = source.register(Contract, instance=instance)
+    assert source.get_component_ids(Contract) == [instance_id, factory_id, implementation_id]
+    assert source.get_component_ids(Implementation) == [implementation_id]
+    source.patch_component(Contract, implementation_id, tags=(Tag("source", "patched"),))
+
+    with source.build() as runtime:
+        assert runtime.resolve(Contract) is instance
+        assert runtime.resolve(Implementation) is not instance
+        assert [component.id for component in runtime.components if component.service_type is Contract] == [
+            instance_id,
+            factory_id,
+            implementation_id,
+        ]
+        implementation = next(component for component in runtime.components if component.service_type is Implementation)
+        assert implementation.id == implementation_id
+        assert implementation.tags == (Tag("source", "patched"),)
 
 
 @pytest.mark.parametrize("rules", [False, True])
@@ -295,8 +387,8 @@ def test_consumed_builder_and_retained_boundary_release_declaration_callbacks(op
         del result
     gc.collect()
     assert reference() is None
-    assert source._composition is None
-    assert boundary._composition is None
+    assert source._registration_store is None
+    assert boundary._registration_store is None
     assert source._boundaries == []
     with pytest.raises(BuilderAlreadyBuiltError):
         boundary.register(bytes)
@@ -344,7 +436,7 @@ def test_failed_admitted_build_releases_declarations_and_never_allocates_a_repor
     del caught
     gc.collect()
     assert reference() is None
-    assert source._composition is boundary._composition is None
+    assert source._registration_store is boundary._registration_store is None
     with pytest.raises(BuilderAlreadyBuiltError):
         source.verify()
 
@@ -487,7 +579,7 @@ def test_scope_failure_consumes_builder_and_retained_boundary_and_preserves_pare
         source.register(Broken)
         with pytest.raises(ContainerBuildError):
             source.build()
-        assert source._composition is boundary._composition is None
+        assert source._registration_store is boundary._registration_store is None
         with pytest.raises(BuilderAlreadyBuiltError):
             source.build()
         with pytest.raises(BuilderAlreadyBuiltError):
@@ -505,7 +597,7 @@ def test_caller_owned_component_snapshot_preserves_opaque_identity_and_relations
 
     source.register(Service, when=observe)
     with source.build() as runtime:
-        assert source._composition is None
+        assert source._registration_store is None
         for component in saved:
             dependency = component.dependencies[0]
             assert dependency.parent.occurrence_id == component.occurrence_id

@@ -144,8 +144,7 @@ class _SlotDefinition(_SlotInput):
 
 @dataclass(frozen=True, slots=True)
 class _Layer:
-    registry: legacy._Registry
-    internal_ids: frozenset[str]
+    registry: legacy._RegistrationStore
     owner_token: str
     registration_when: dict[str, ComponentFilter]
     registration_preferences: Mapping[str, ComponentPreference | None]
@@ -279,7 +278,7 @@ class _Blueprint:
         seen: set[str] = set()
         for layer in layers:
             for registration in layer.registry.get_registrations(service_type):
-                if registration.id in layer.internal_ids or registration.id in seen:
+                if registration.id in seen:
                     continue
                 seen.add(registration.id)
                 found.append((registration, layer))
@@ -340,7 +339,7 @@ class _Blueprint:
         for layer in (*self.layers, *(boundary.layer for boundary in self.boundaries)):
             for registrations in layer.registry._registrations.values():
                 for registration in registrations:
-                    if registration.id == component_id and registration.id not in layer.internal_ids:
+                    if registration.id == component_id:
                         return registration, layer
         return None
 
@@ -455,7 +454,7 @@ class _Blueprint:
         )
         for layer in layers:
             for service_type, registrations in layer.registry._registrations.items():
-                if any(registration.id not in layer.internal_ids for registration in registrations):
+                if registrations:
                     values.append(service_type)
         return tuple(dict.fromkeys(values))
 
@@ -555,7 +554,7 @@ class _CapturedLayer:
         return cls(tuple(values), tuple(registrations), tuple(layer.pre_configuration_states))
 
     def restore(self) -> _Layer:
-        registry = legacy._Registry()
+        registry = legacy._RegistrationStore()
         memo: dict[int, legacy._Registration] = {}
         for service, sources in self.registrations:
             for source in sources:
@@ -598,18 +597,12 @@ class _CapturedComposition:
         )
 
 
-def _clone_registry(source: legacy._Registry) -> legacy._Registry:
-    """Clone registry containers while retaining immutable composition objects."""
+def _clone_registry(source: legacy._RegistrationStore) -> legacy._RegistrationStore:
+    """Copy the registration index while sharing its declaration records."""
 
-    target = legacy._Registry()
+    target = legacy._RegistrationStore()
     target._registrations = defaultdict(
         deque,
         {service_type: deque(registrations) for service_type, registrations in source._registrations.items()},
     )
-    target._decorators = defaultdict(legacy._DecoratorStore)
-    for service_type, decorators in source._decorators.items():
-        store = legacy._DecoratorStore()
-        store._decorators = list(decorators._decorators)
-        store.next_index = decorators.next_index
-        target._decorators[service_type] = store
     return target

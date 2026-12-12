@@ -367,7 +367,7 @@ def test_callbacks_cannot_mutate_build_preview_or_reenter_and_guard_recovers(ope
     with pytest.raises(ContainerBuildError) as caught:
         builder._expand_decorator_templates()
     assert caught.value.code == "template-expansion-reentry"
-    assert len(builder._composition._registry.get_registrations(Target)) == 1
+    assert len(builder._registration_store.get_registrations(Target)) == 1
     builder._patch_decorator_template(template_id, template=specification, source_filter=cf.all_components)
     assert len(builder._expand_decorator_templates().candidates) == 1
 
@@ -419,7 +419,7 @@ def test_retained_boundary_builder_also_obeys_expansion_guard():
     with pytest.raises(ContainerBuildError) as caught:
         builder._expand_decorator_templates()
     assert caught.value.code == "template-expansion-reentry"
-    assert len(retained[0]._composition._registry.get_registrations(Target)) == 1
+    assert len(retained[0]._registration_store.get_registrations(Target)) == 1
 
 
 def test_source_to_target_edge_is_legal_and_real_source_cycle_is_stable():
@@ -764,7 +764,7 @@ def test_instance_static_metadata_does_not_execute_dynamic_attributes_or_descrip
         registration_id = builder.register(Source, instance=instance)
         assert builder._instance_implementation_types[registration_id] is type(instance)
         assert registration_id in builder._registration_origins
-        assert len(builder._composition._registry.get_registrations(Source)) == 1
+        assert len(builder._registration_store.get_registrations(Source)) == 1
         assert builder.build().resolve(Source) is instance
     assert accesses == []
 

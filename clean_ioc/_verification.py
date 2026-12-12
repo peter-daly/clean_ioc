@@ -190,7 +190,7 @@ def _census_inventory(blueprint: _Blueprint) -> tuple[tuple[DefinitionReference,
     for layer in (*reversed(blueprint.layers), *(boundary.layer for boundary in blueprint.boundaries)):
         for registrations in layer.registry._registrations.values():
             for registration in registrations:
-                if registration.id in layer.internal_ids or registration.id in seen:
+                if registration.id in seen:
                     continue
                 implementation = (
                     layer.instance_implementation_types.get(registration.id, type(registration.implementation))

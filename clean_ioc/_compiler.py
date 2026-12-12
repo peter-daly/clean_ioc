@@ -5212,7 +5212,7 @@ class _Compiler:
                     code="invalid-pre-configuration",
                     path=self._current_path(definition.configuration_fn),
                 ) from error
-            activator_class = legacy._Registry._get_activator_class(definition.configuration_fn)
+            activator_class = legacy._RegistrationStore._get_activator_class(definition.configuration_fn)
             component, _ = self._draft(
                 component_id=definition.id,
                 service_type=definition.service_types[0],

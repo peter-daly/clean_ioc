@@ -1221,34 +1221,6 @@ def _specialized_fallback_dependencies(
     return dependencies, tuple(annotations)
 
 
-def _index_registration(registry: legacy._Registry, registration: legacy._Registration) -> None:
-    registry._registrations[registration.service_type].appendleft(registration)
-    registry._registrations[cast(type, registration.implementation)].appendleft(registration)
-
-
-def _create_discovered_registration(
-    *,
-    service_type: Any,
-    implementation_type: type,
-    lifespan: legacy.Lifespan,
-    name: str | None,
-    tags: tuple[legacy.Tag, ...],
-) -> legacy._Registration:
-    registry = legacy._Registry()
-    component_id = registry.register_implementation(
-        service_type=service_type,
-        implementation=implementation_type,
-        lifespan=lifespan,
-        name=name,
-        dependency_config={},
-        tags=tags,
-        parent_node_filter=legacy.default_parent_node_filter,
-    ).id
-    return next(
-        registration for registration in registry.get_registrations(service_type) if registration.id == component_id
-    )
-
-
 def _unique_subclasses(base_type: type, filter: Callable[[type], bool]) -> tuple[type, ...]:
     found: list[type] = []
     seen: set[int] = set()
@@ -1333,23 +1305,28 @@ class _RegistrationDiscovery:
             return False
         return not self.generic or not subclass.__name__.startswith("__DecoratedGeneric__")
 
-    def _registration_for(self, subclass: type, service_type: Any) -> legacy._Registration:
+    def _index_subclass(
+        self, registry: legacy._RegistrationStore, subclass: type, service_type: Any
+    ) -> legacy._Registration:
         cached = self.registrations.get(id(subclass))
         if cached is not None and cached[0] is subclass:
+            registry.index_implementation(cached[1])
             return cached[1]
-        registration = _create_discovered_registration(
+        registration = registry.register_implementation(
             service_type=service_type,
-            implementation_type=subclass,
+            implementation=subclass,
             lifespan=self.lifespan,
             name=self.name,
+            dependency_config={},
             tags=self.tags,
+            parent_node_filter=legacy.default_parent_node_filter,
         )
         self.registrations[id(subclass)] = (subclass, registration)
         return registration
 
     def materialize(
         self,
-        registry: legacy._Registry,
+        registry: legacy._RegistrationStore,
         registration_when: dict[str, ComponentFilter],
         registration_preferences: dict[str, ComponentPreference | None],
         registration_parent_precedence: dict[str, int],
@@ -1367,13 +1344,12 @@ class _RegistrationDiscovery:
         for subclass in _unique_subclasses(self.base_type, filter):
             service_type: Any = self.base_type
             if self.generic:
-                service_type = legacy.Container._get_target_generic_base(self.base_type, subclass)
+                service_type = legacy._get_target_generic_base(self.base_type, subclass)
                 if service_type is None:
                     continue
             candidates.append((subclass, service_type))
         for subclass, service_type in candidates:
-            registration = self._registration_for(subclass, service_type)
-            _index_registration(registry, registration)
+            registration = self._index_subclass(registry, subclass, service_type)
             registration_preferences.setdefault(registration.id, self.prefer)
             registration_parent_precedence.setdefault(registration.id, self.parent_precedence)
             registration_when[registration.id] = self.when
@@ -2805,7 +2781,7 @@ def _materialize_decorator(
     return _DecoratorActivation(
         definition=definition,
         implementation=implementation,
-        activator_class=legacy._Registry._get_activator_class(implementation),
+        activator_class=legacy._RegistrationStore._get_activator_class(implementation),
         decorated_arg=decorated_arg,
         dependencies=specialized_dependencies,
     )
@@ -3021,7 +2997,7 @@ def _materialize_generated_decorator(
         return _DecoratorActivation(
             definition,
             implementation,
-            legacy._Registry._get_activator_class(implementation),
+            legacy._RegistrationStore._get_activator_class(implementation),
             decorated_arg,
             specialized,
         )
@@ -6059,12 +6035,7 @@ class _BuilderBase:
         composition_layer: str | None = None,
     ) -> None:
         self.id = str(uuid4())
-        self._composition = legacy.Container()
-        self._internal_ids = frozenset(
-            registration.id
-            for registrations in self._composition._registry._registrations.values()
-            for registration in registrations
-        )
+        self._registration_store = legacy._RegistrationStore()
         self._owner_token = owner_token or str(uuid4())
         self._bundle_container_id = self._owner_token
         self._bundle_scope_id = self.id
@@ -6130,13 +6101,13 @@ class _BuilderBase:
         return blueprint
 
     def _release_declarations(self) -> None:
-        """Drop only builder-owned containers after the single admitted attempt."""
+        """Drop builder-owned declarations after the single admitted attempt."""
         for boundary in self._boundaries:
             boundary._release_declarations()
             boundary._uses = ()
             boundary._exposes = ()
             boundary._built = True
-        self._composition = cast(legacy.Container, None)
+        self._registration_store = cast(legacy._RegistrationStore, None)
         for name in (
             "_registration_when",
             "_candidate_when",
@@ -6593,7 +6564,7 @@ class _BuilderBase:
         )
 
     def _layer(self, budget_state: _BudgetState | None = None) -> _Layer:
-        registry = _clone_registry(self._composition._registry)
+        registry = _clone_registry(self._registration_store)
         registration_when = dict(self._registration_when)
         registration_preferences = dict(self._registration_preferences)
         registration_parent_precedence = dict(self._registration_parent_precedence)
@@ -6605,7 +6576,7 @@ class _BuilderBase:
         # snapshot. This keeps declaration order from changing discovery results.
         ensured_import_modules = _ensure_discovery_imports(self._registration_discoveries, budget_state)
 
-        discovered = legacy._Registry()
+        discovered = legacy._RegistrationStore()
         for rule in self._registration_discoveries:
             if _analysis_active():
                 _verify_check(
@@ -6632,7 +6603,6 @@ class _BuilderBase:
 
         return _Layer(
             registry=registry,
-            internal_ids=self._internal_ids,
             owner_token=self._owner_token,
             registration_when=registration_when,
             registration_preferences=types.MappingProxyType(registration_preferences),
@@ -6784,7 +6754,7 @@ class _BuilderBase:
         ):
             activation_factory = _missing_activation_factory
         instance_implementation_type = None if instance is None else _static_instance_implementation_type(instance)
-        registration = self._composition._register(
+        registration = self._registration_store.register(
             cast(type[TService], service_type),
             implementation_type,
             factory=activation_factory,
@@ -6794,6 +6764,7 @@ class _BuilderBase:
             dependency_config=_arguments_to_dependency_config(arguments),
             tags=tags,
             parent_node_filter=legacy.default_parent_node_filter,
+            is_root_owned_instance=True,
         )
         component_id = registration.id
         self._registration_when[component_id] = when
@@ -7006,7 +6977,7 @@ class _BuilderBase:
             raise ValueError(f"Provider-map registrations cannot use scope={new_scope!r}")
         dependency_config = None if arguments is None else _arguments_to_dependency_config(arguments, allow_remove=True)
         try:
-            self._composition.patch_registration(
+            self._registration_store.patch_registration(
                 cast(type, service_type),
                 component_id,
                 dependency_config=dependency_config,
@@ -7025,14 +6996,14 @@ class _BuilderBase:
         declared_service_type = next(
             (
                 candidate
-                for candidate in self._composition._registry._registrations
+                for candidate, registrations in self._registration_store._registrations.items()
                 if _composition_type(candidate) == service_type
-                and any(item.id == component_id for item in self._composition._registry._registrations[candidate])
+                and any(item.id == component_id for item in registrations)
             ),
             None,
         )
         if declared_service_type is not None:
-            self._composition.patch_registration(
+            self._registration_store.patch_registration(
                 declared_service_type,
                 component_id,
                 dependency_config=dependency_config,
