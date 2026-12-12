@@ -11,26 +11,20 @@ import logging
 import threading
 import types
 from collections import defaultdict, deque
-from collections.abc import Callable, Collection, Iterable, MutableSequence, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import IntEnum
 from typing import (
     TYPE_CHECKING,
     Any,
-    ClassVar,
     Protocol,
     TypeVar,
     _GenericAlias,  # type: ignore
     cast,
     get_args,
     get_origin,
-    get_type_hints,
 )
-from typing import Collection as TypingCollection
-from typing import Iterable as TypingIterable
-from typing import MutableSequence as TypingMutableSequence
-from typing import Sequence as TypingSequence
 from uuid import uuid4
 
 from funcie import always_true, constant
@@ -38,24 +32,26 @@ from typetoolbox import get_subclasses
 from typetoolbox.generics import (
     GenericTypeMap,
     get_generic_bases,
-    resolve_typevars,
     try_to_map_generic_args_to_specialization,
 )
 
-from clean_ioc.generic_utils import constructor_type, map_type_vars_to_parent, resolve_typevar_bindings
-from clean_ioc.type_aliases import is_type_alias
 from clean_ioc.utils import send_deprecation_warning, singleton
 
 from ._activation import Activator, FactoryActivator, _classify_factory
-from ._legacy_configuration import (
+from ._dependencies import (
     EMPTY,
+    _Dependency,
+    _dependency_config_to_subdependencies,
+    _patch_dependencies,
+    _set_up_dependencies,
+)
+from ._legacy_configuration import (
     UNKNOWN,
     DependencyConfig,
     DependencySettings,
     NodeFilter,
     RegistrationFilter,
     RegistrationListModifier,
-    RemoveDependencySetting,
     SubDependencies,
     Tag,
 )
@@ -96,89 +92,21 @@ def create_generic_decorator_type(concrete_decorator: type):
     )
 
 
-def dependency_config_to_subdependencies(dependency_config: DependencyConfig) -> SubDependencies:
-    dependencies = {}
-
-    for name, settings in dependency_config.items():
-        if isinstance(settings, DependencySettings):
-            dependencies[name] = settings
-        else:
-            dependencies[name] = DependencySettings(value_factory=constant(settings))
-
-    return dependencies
-
-
-class ArgInfo:
-    def __init__(self, name: str, arg_type: type, default_value: Any):
-        self.name = name
-        self.arg_type = arg_type
-        self.default_value = EMPTY if default_value == inspect._empty else default_value
-
-
-def _get_arg_info(subject: Callable, local_ns: dict = {}, global_ns: dict | None = None) -> dict[str, ArgInfo]:
-    subject = constructor_type(subject) or subject
-    # Forward aliases can remain unresolved until the compiler rebuilds their dependencies.
-    if not callable(subject) and is_type_alias(subject):
-        return {}
-    arg_spec_fn = subject if inspect.isfunction(subject) else subject.__init__
-    args = get_type_hints(arg_spec_fn, global_ns, local_ns)
-    signature = inspect.signature(subject)
-    d: dict[str, ArgInfo] = {}
-    for name, param in signature.parameters.items():
-        if "*" in str(param):
-            continue
-
-        arg_type = args[name]
-
-        d[name] = ArgInfo(name=name, arg_type=arg_type, default_value=param.default)
-    return d
-
-
-def _set_up_dependencies(
-    creator_function: Callable,
-    dependency_config: SubDependencies,
-) -> dict[str, Dependency]:
-    args_infos = _get_arg_info(creator_function)
-    defaulted_dependency_config = defaultdict(DependencySettings, dependency_config)
-
-    dependencies = {
-        name: Dependency(
-            name=name,
-            parent_implementation=creator_function,
-            service_type=arg_info.arg_type,
-            settings=defaulted_dependency_config[name],
-            default_value=arg_info.default_value,
-        )
-        for name, arg_info in args_infos.items()
-    }
-
-    for extra_kwarg in set(defaulted_dependency_config.keys()) ^ set(dependencies.keys()):
-        dependencies[extra_kwarg] = Dependency(
-            name=extra_kwarg,
-            parent_implementation=creator_function,
-            service_type=Any,
-            settings=dependency_config[extra_kwarg],
-            default_value=EMPTY,
-        )
-
-    return dependencies
-
-
 def _resolve_dependencies(
-    dependencies: dict[str, Dependency], context: _ResolvingContext, dependency_node: DependencyNode
+    dependencies: dict[str, _Dependency], context: _ResolvingContext, dependency_node: DependencyNode
 ) -> dict[str, Any]:
     kwargs = {}
     for arg_name, arg_dep in dependencies.items():
-        kwargs[arg_name] = arg_dep.resolve(context, dependency_node)
+        kwargs[arg_name] = _resolve_dependency(arg_dep, context, dependency_node)
     return kwargs
 
 
 async def _resolve_dependencies_async(
-    dependencies: dict[str, Dependency], context: _ResolvingContext, dependency_node: DependencyNode
+    dependencies: dict[str, _Dependency], context: _ResolvingContext, dependency_node: DependencyNode
 ) -> dict[str, Any]:
     kwargs = {}
     for arg_name, arg_dep in dependencies.items():
-        kwargs[arg_name] = await arg_dep.resolve_async(context, dependency_node)
+        kwargs[arg_name] = await _resolve_dependency_async(arg_dep, context, dependency_node)
     return kwargs
 
 
@@ -443,7 +371,7 @@ class DependencyNode(Node):
 class DependencyGraph(DependencyNode):
     def __init__(self, service_type: type, filter: RegistrationFilter):
         dependency_settings = DependencySettings(filter=filter)
-        self.root_dependency = Dependency(
+        self.root_dependency = _Dependency(
             name="__ROOT__",
             parent_implementation=DependencyGraph,
             service_type=service_type,
@@ -458,12 +386,12 @@ class DependencyGraph(DependencyNode):
         )
 
     def resolve(self, context: _ResolvingContext):
-        instance = self.root_dependency.resolve(context, self)
+        instance = _resolve_dependency(self.root_dependency, context, self)
         self.set_instance(instance)
         return self
 
     async def resolve_async(self, context: _ResolvingContext):
-        instance = await self.root_dependency.resolve_async(context, self)
+        instance = await _resolve_dependency_async(self.root_dependency, context, self)
         self.set_instance(instance)
         return self
 
@@ -493,7 +421,7 @@ class CurrentGraph:
         self.parent_node.add_child(current_graph_node)
         dependency_settings = DependencySettings(filter=filter)
 
-        dependency = Dependency(
+        dependency = _Dependency(
             name="__CURRENT_GRAPH__",
             parent_implementation=CurrentGraph,
             service_type=service_type,
@@ -508,20 +436,20 @@ class CurrentGraph:
     ) -> TService:
         dependency, current_graph_node = self._get_dependency_and_graph_node(service_type, filter)
 
-        return dependency.resolve(self.resolving_context, current_graph_node)
+        return _resolve_dependency(dependency, self.resolving_context, current_graph_node)
 
     async def resolve_async(
         self, service_type: type[TService], filter: RegistrationFilter = default_registration_filter
     ) -> TService:
         dependency, current_graph_node = self._get_dependency_and_graph_node(service_type, filter)
 
-        return await dependency.resolve_async(self.resolving_context, current_graph_node)
+        return await _resolve_dependency_async(dependency, self.resolving_context, current_graph_node)
 
 
 class CannotResolveError(Exception):
     def __init__(self):
         self._chain_items: list[dict] = []
-        self.first_dependency: Dependency | None = None
+        self.first_dependency: _Dependency | None = None
 
     def append_registration(self, r: _Registration):
         self._chain_items.append(
@@ -546,7 +474,7 @@ class CannotResolveError(Exception):
             }
         )
 
-    def append_dependency(self, d: Dependency):
+    def append_dependency(self, d: _Dependency):
         self._chain_items.append(
             {
                 "type": "Dependency",
@@ -638,173 +566,102 @@ class CaptiveDependencyError(CannotResolveError):
         )
 
 
-class Dependency:
-    GENERIC_COLLECTION_MAPPINGS: ClassVar[dict[type, type]] = {
-        tuple: tuple,
-        list: list,
-        set: set,
-        Sequence: tuple,
-        TypingSequence: tuple,
-        Iterable: tuple,
-        TypingCollection: tuple,
-        TypingIterable: tuple,
-        Collection: tuple,
-        MutableSequence: list,
-        TypingMutableSequence: list,
-    }
+@contextmanager
+def _propagate_resolve_error(dependency: _Dependency):
+    try:
+        yield
+    except CannotResolveError as e:
+        e.append_dependency(dependency)
+        raise e
 
-    __slots__ = (
-        "declared_service_type",
-        "default_value",
-        "generic_collection_type",
-        "is_current_graph",
-        "is_dependency_context",
-        "name",
-        "parent_implementation",
-        "service_type",
-        "settings",
-    )
 
-    def __init__(
-        self,
-        name: str,
-        parent_implementation: Callable | type,
-        service_type: Any,
-        settings: DependencySettings,
-        default_value: Any,
-    ):
-        self.is_dependency_context = False
-        self.is_current_graph = False
+def _resolve_dependency(dependency: _Dependency, context: _ResolvingContext, dependency_node: DependencyNode) -> Any:
+    with _propagate_resolve_error(dependency):
+        dependency_context = DependencyContext(name=dependency.name, dependency_node=dependency_node)
+        value = dependency.settings.value_factory(dependency.default_value, dependency_context)
 
-        self.name = name
-        self.parent_implementation = parent_implementation
-        # Preserve the signature declaration before closed/inherited generic
-        # substitution so compiler explanations can show both annotations.
-        self.declared_service_type = service_type
-        if not isinstance(parent_implementation, type) and constructor_type(parent_implementation) is not None:
-            # GenericTypeMap supplies inheritance bindings. Also honor the alias's
-            # direct parameters: traditional subclasses may omit Generic[T], which
-            # typetoolbox 0.4 does not include in its map of generic definitions.
-            origin = constructor_type(parent_implementation)
-            bindings = {
-                parameter.__name__: argument
-                for parameter, argument in zip(getattr(origin, "__parameters__", ()), get_args(parent_implementation))
-                if isinstance(parameter, TypeVar)
-            }
-            self.service_type = resolve_typevar_bindings(
-                resolve_typevars(service_type, parent_implementation), bindings
-            )
-        elif isinstance(parent_implementation, type):
-            self.service_type = map_type_vars_to_parent(child_type=service_type, parent_type=parent_implementation)
-        else:
-            self.service_type = service_type
-        self.settings = settings
-        generic_origin = getattr(self.service_type, "__origin__", None)
+        if value is not EMPTY:
+            return value
 
-        if generic_origin and generic_origin in self.GENERIC_COLLECTION_MAPPINGS:
-            self.generic_collection_type = self.GENERIC_COLLECTION_MAPPINGS[generic_origin]
-        else:
-            self.generic_collection_type = None
+        if dependency.service_type == DependencyContext:
+            return dependency_context
 
-        self.default_value = default_value
+        if dependency.service_type == CurrentGraph:
+            return CurrentGraph(parent_node=dependency_node, resolving_context=context)
 
-        if self.service_type == DependencyContext:
-            self.is_dependency_context = True
-        elif self.service_type == CurrentGraph:
-            self.is_current_graph = True
-
-    @contextmanager
-    def _propagate_resolve_error(self):
-        try:
-            yield
-        except CannotResolveError as e:
-            e.append_dependency(self)
-            raise e
-
-    def resolve(self, context: _ResolvingContext, dependency_node: DependencyNode) -> Any:
-        with self._propagate_resolve_error():
-            dependency_context = DependencyContext(name=self.name, dependency_node=dependency_node)
-            value = self.settings.value_factory(self.default_value, dependency_context)
-
-            if value is not EMPTY:
-                return value
-
-            if self.is_dependency_context:
-                return dependency_context
-
-            if self.is_current_graph:
-                return CurrentGraph(parent_node=dependency_node, resolving_context=context)
-
-            if self.generic_collection_type:
-                regs = context.find_registrations(
-                    service_type=self.service_type.__args__[0],  # type: ignore
-                    registration_filter=self.settings.filter,
-                    parent_node=dependency_node,
-                    registration_list_modifier=self.settings.list_modifier,
-                )
-                sequence_node = DependencyNode(
-                    service_type=self.service_type,  # pyright: ignore[reportArgumentType]  # ty:ignore[invalid-argument-type]
-                    implementation=self.generic_collection_type,
-                    lifespan=Lifespan.transient,
-                )
-
-                dependency_node.add_child(sequence_node)
-
-                generator = (r.build(context, sequence_node) for r in regs)
-                collection = self.generic_collection_type(generator)
-                sequence_node.set_instance(collection)
-
-                return collection
-
-            reg = context.find_registration(
-                service_type=self.service_type,  # pyright: ignore[reportArgumentType]  # ty:ignore[invalid-argument-type]
-                registration_filter=self.settings.filter,
+        if dependency.generic_collection_type:
+            regs = context.find_registrations(
+                service_type=dependency.service_type.__args__[0],  # type: ignore
+                registration_filter=dependency.settings.filter,
                 parent_node=dependency_node,
+                registration_list_modifier=dependency.settings.list_modifier,
             )
-            return reg.build(context, dependency_node)
+            sequence_node = DependencyNode(
+                service_type=dependency.service_type,  # pyright: ignore[reportArgumentType]  # ty:ignore[invalid-argument-type]
+                implementation=dependency.generic_collection_type,
+                lifespan=Lifespan.transient,
+            )
 
-    async def resolve_async(self, context: _ResolvingContext, dependency_node: DependencyNode) -> Any:
-        with self._propagate_resolve_error():
-            dependency_context = DependencyContext(name=self.name, dependency_node=dependency_node)
-            value = self.settings.value_factory(self.default_value, dependency_context)
+            dependency_node.add_child(sequence_node)
 
-            if value is not EMPTY:
-                return value
+            generator = (r.build(context, sequence_node) for r in regs)
+            collection = dependency.generic_collection_type(generator)
+            sequence_node.set_instance(collection)
 
-            if self.is_dependency_context:
-                return DependencyContext(name=self.name, dependency_node=dependency_node)
+            return collection
 
-            if self.is_current_graph:
-                return CurrentGraph(parent_node=dependency_node, resolving_context=context)
+        reg = context.find_registration(
+            service_type=dependency.service_type,  # pyright: ignore[reportArgumentType]  # ty:ignore[invalid-argument-type]
+            registration_filter=dependency.settings.filter,
+            parent_node=dependency_node,
+        )
+        return reg.build(context, dependency_node)
 
-            if self.generic_collection_type:
-                regs = context.find_registrations(
-                    service_type=self.service_type.__args__[0],  # type: ignore
-                    registration_filter=self.settings.filter,
-                    parent_node=dependency_node,
-                    registration_list_modifier=self.settings.list_modifier,
-                )
-                sequence_node = DependencyNode(
-                    service_type=self.service_type,  # pyright: ignore[reportArgumentType]  # ty:ignore[invalid-argument-type]
-                    implementation=self.generic_collection_type,
-                    lifespan=Lifespan.transient,
-                )
 
-                dependency_node.add_child(sequence_node)
+async def _resolve_dependency_async(
+    dependency: _Dependency, context: _ResolvingContext, dependency_node: DependencyNode
+) -> Any:
+    with _propagate_resolve_error(dependency):
+        dependency_context = DependencyContext(name=dependency.name, dependency_node=dependency_node)
+        value = dependency.settings.value_factory(dependency.default_value, dependency_context)
 
-                generator = (r.build_async(context, sequence_node) for r in regs)
-                items = await asyncio.gather(*generator)
-                collection = self.generic_collection_type(items)
-                sequence_node.set_instance(collection)
+        if value is not EMPTY:
+            return value
 
-                return collection
+        if dependency.service_type == DependencyContext:
+            return DependencyContext(name=dependency.name, dependency_node=dependency_node)
 
-            reg = context.find_registration(
-                service_type=self.service_type,  # pyright: ignore[reportArgumentType]  # ty:ignore[invalid-argument-type]
-                registration_filter=self.settings.filter,
+        if dependency.service_type == CurrentGraph:
+            return CurrentGraph(parent_node=dependency_node, resolving_context=context)
+
+        if dependency.generic_collection_type:
+            regs = context.find_registrations(
+                service_type=dependency.service_type.__args__[0],  # type: ignore
+                registration_filter=dependency.settings.filter,
                 parent_node=dependency_node,
+                registration_list_modifier=dependency.settings.list_modifier,
             )
-            return await reg.build_async(context, dependency_node)
+            sequence_node = DependencyNode(
+                service_type=dependency.service_type,  # pyright: ignore[reportArgumentType]  # ty:ignore[invalid-argument-type]
+                implementation=dependency.generic_collection_type,
+                lifespan=Lifespan.transient,
+            )
+
+            dependency_node.add_child(sequence_node)
+
+            generator = (r.build_async(context, sequence_node) for r in regs)
+            items = await asyncio.gather(*generator)
+            collection = dependency.generic_collection_type(items)
+            sequence_node.set_instance(collection)
+
+            return collection
+
+        reg = context.find_registration(
+            service_type=dependency.service_type,  # pyright: ignore[reportArgumentType]  # ty:ignore[invalid-argument-type]
+            registration_filter=dependency.settings.filter,
+            parent_node=dependency_node,
+        )
+        return await reg.build_async(context, dependency_node)
 
 
 class PreConfiguration:
@@ -903,7 +760,7 @@ class Decorator:
 
         del dependencies[self.decorated_arg]
 
-        self.dependencies: dict[str, Dependency] = dependencies
+        self.dependencies: dict[str, _Dependency] = dependencies
 
     @contextmanager
     def _propagate_resolve_error(self):
@@ -995,7 +852,7 @@ class _Registration(Registration):
         self.parent_node_filter = parent_node_filter
         self.was_used = False
         self.is_named = name is not None
-        self.dependencies: dict[str, Dependency] = _set_up_dependencies(implementation, sub_dependencies)
+        self.dependencies: dict[str, _Dependency] = _set_up_dependencies(implementation, sub_dependencies)
 
         self._generic_mapping: GenericTypeMap | None = None
 
@@ -1016,19 +873,7 @@ class _Registration(Registration):
             raise RuntimeError(f"Registration {self.id} cannot be patched after it has been used")
 
         if dependency_config is not None:
-            merged_dependency_config: DependencyConfig = {
-                name: dependency.settings for name, dependency in self.dependencies.items()
-            }
-            for name, settings in dependency_config.items():
-                if settings is RemoveDependencySetting:
-                    merged_dependency_config.pop(name, None)
-                else:
-                    merged_dependency_config[name] = settings
-
-            self.dependencies = _set_up_dependencies(
-                self.implementation,
-                dependency_config_to_subdependencies(merged_dependency_config),
-            )
+            self.dependencies = _patch_dependencies(self.implementation, self.dependencies, dependency_config)
 
         if lifespan is not None:
             self.lifespan = lifespan
@@ -1298,7 +1143,7 @@ class _RegistrationStore:
             implementation=implementation,
             lifespan=lifespan,
             name=name,
-            sub_dependencies=dependency_config_to_subdependencies(dependency_config),
+            sub_dependencies=_dependency_config_to_subdependencies(dependency_config),
             parent_node_filter=parent_node_filter,
             tags=tags,
         )
@@ -1326,7 +1171,7 @@ class _RegistrationStore:
             implementation=service_type,
             lifespan=lifespan,
             name=name,
-            sub_dependencies=dependency_config_to_subdependencies(dependency_config),
+            sub_dependencies=_dependency_config_to_subdependencies(dependency_config),
             parent_node_filter=parent_node_filter,
             tags=tags,
         )
@@ -1354,7 +1199,7 @@ class _RegistrationStore:
             implementation=constant(instance),
             lifespan=instance_lifespan,
             name=name,
-            sub_dependencies=dependency_config_to_subdependencies(dependency_config),
+            sub_dependencies=_dependency_config_to_subdependencies(dependency_config),
             parent_node_filter=parent_node_filter,
             tags=tags,
             is_instance=True,
@@ -1380,7 +1225,7 @@ class _RegistrationStore:
             implementation=factory,
             lifespan=lifespan,
             name=name,
-            sub_dependencies=dependency_config_to_subdependencies(dependency_config),
+            sub_dependencies=_dependency_config_to_subdependencies(dependency_config),
             parent_node_filter=parent_node_filter,
             tags=tags,
         )
@@ -1443,7 +1288,7 @@ class _Registry(_RegistrationStore):
             activator_class=_classify_factory(decorator_type),
             decorator_node_filter=decorator_node_filter,
             decorated_arg=decorated_arg,
-            sub_dependencies=dependency_config_to_subdependencies(dependency_config),
+            sub_dependencies=_dependency_config_to_subdependencies(dependency_config),
             position=position,
         )
         self._decorators[service_type].add_decorator(decorator)
@@ -1461,7 +1306,7 @@ class _Registry(_RegistrationStore):
             pre_configuration=configuration_function,
             activator_class=_classify_factory(configuration_function),
             registration_filter=registration_filter,
-            sub_dependencies=dependency_config_to_subdependencies(dependency_config),
+            sub_dependencies=_dependency_config_to_subdependencies(dependency_config),
             continue_on_failure=continue_on_failure,
         )
 

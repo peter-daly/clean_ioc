@@ -20,6 +20,7 @@ from benchbro import Case
 
 from benchmarks.bench_compiler_optimization import build_inputs, make_builder
 from clean_ioc import container as compiler
+from clean_ioc._dependencies import _Dependency
 
 ORIGINAL = compiler._validate_dependency_names
 SIGNATURE_CONTROLS = frozenset(("__signature__", "__wrapped__", "__text_signature__", "__partialmethod__"))
@@ -147,7 +148,7 @@ def investigation(mode: str, probe: ParameterShapeProbe):
         yield
 
 
-def _unsafe_ceiling(implementation: Any, dependencies: Mapping[str, compiler.legacy.Dependency]) -> None:
+def _unsafe_ceiling(implementation: Any, dependencies: Mapping[str, _Dependency]) -> None:
     pass
 
 

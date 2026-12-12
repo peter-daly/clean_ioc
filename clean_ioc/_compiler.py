@@ -43,7 +43,14 @@ from ._blueprint import (
 )
 from ._compiler_evidence import _render_partial_attempt
 from ._decorator_templates import _GeneratedDecoratorDefinition
-from ._legacy_configuration import default_parameter_value_factory
+from ._dependencies import (
+    EMPTY,
+    _arguments_to_dependency_config,
+    _Dependency,
+    _set_up_dependencies,
+    default_parameter_value_factory,
+)
+from ._dependencies import default_component_filter as _default_unnamed_filter
 from ._origins import _Origin, _synthetic_origin
 from ._plans import (
     _ExecutionPlan,
@@ -102,7 +109,6 @@ from .container import (
     ResolutionContext,
     Scope,
     _analysis_active,
-    _arguments_to_dependency_config,
     _build_error_code,
     _callable_activation,
     _CleanupOwnerDescriptor,
@@ -1679,7 +1685,7 @@ class _Compiler:
                 for name, dependency in registration.dependencies.items():
                     before = dependency.declared_service_type
                     after = _resolve_factory_typevars(dependency.service_type, bindings)
-                    specialized_dependency = legacy.Dependency(
+                    specialized_dependency = _Dependency(
                         name=dependency.name,
                         parent_implementation=factory,
                         service_type=after,
@@ -2695,7 +2701,7 @@ class _Compiler:
 
         if (
             filter is not default_component_filter
-            and filter is not legacy.default_registration_filter
+            and filter is not _default_unnamed_filter
             and filter is not all_components
         ):
             self._subplan_unsafe_epoch += 1
@@ -4121,7 +4127,7 @@ class _Compiler:
 
     def _compile_dependencies(
         self,
-        dependencies: dict[str, legacy.Dependency],
+        dependencies: dict[str, _Dependency],
         parent: Component,
     ) -> tuple[_CompiledDependency, ...]:
         compiled: list[_CompiledDependency] = []
@@ -4165,7 +4171,7 @@ class _Compiler:
         return tuple(compiled)
 
     def _record_parameter_explanation(
-        self, parent: Component, dependency: legacy.Dependency, child: Component | None
+        self, parent: Component, dependency: _Dependency, child: Component | None
     ) -> None:
         if not self._diagnostics:
             return
@@ -4177,7 +4183,7 @@ class _Compiler:
             policy_kind = policy.policy_kind
         elif isinstance(policy, _SelectArgument):
             policy_kind = policy.policy_kind
-        elif dependency.default_value is legacy.EMPTY:
+        elif dependency.default_value is EMPTY:
             policy_kind = "implicit_injection"
         else:
             policy_kind = "python_default"
@@ -4196,7 +4202,7 @@ class _Compiler:
             parameter=dependency.name,
             declared_annotation=self._qualified_name(dependency.declared_service_type),
             canonical_annotation=self._qualified_name(dependency.service_type),
-            has_default=dependency.default_value is not legacy.EMPTY,
+            has_default=dependency.default_value is not EMPTY,
             policy_kind=policy_kind,
             evaluation_phase="compilation" if category == "fixed_value" else "runtime",
             result_category=category,
@@ -4210,7 +4216,7 @@ class _Compiler:
             parent.occurrence_id, {}
         )[dependency.name] = record
 
-    def _record_generic_explanation(self, component: Component, dependencies: Mapping[str, legacy.Dependency]) -> None:
+    def _record_generic_explanation(self, component: Component, dependencies: Mapping[str, _Dependency]) -> None:
         if not self._diagnostics:
             return
         mapping = tuple(
@@ -4423,7 +4429,7 @@ class _Compiler:
 
     def _compile_provider_dependency(
         self,
-        dependency: legacy.Dependency,
+        dependency: _Dependency,
         parent: Component,
         mode: typing.Literal["sync", "async"],
         target: Any | None,
@@ -4615,7 +4621,7 @@ class _Compiler:
 
     def _compile_dependency(
         self,
-        dependency: legacy.Dependency,
+        dependency: _Dependency,
         parent: Component,
     ) -> tuple[_Step, Component | None]:
         declared_type = dependency.declared_service_type
@@ -4641,7 +4647,7 @@ class _Compiler:
                     origin=self.origins.get(parent.occurrence_id),
                 )
             injected = isinstance(policy, _SelectArgument) or (
-                policy is default_parameter_value_factory and dependency.default_value is legacy.EMPTY
+                policy is default_parameter_value_factory and dependency.default_value is EMPTY
             )
             if injected:
                 return self._dependency_alias_result(
@@ -4655,7 +4661,7 @@ class _Compiler:
             policy_code = "argument-fixed"
         elif isinstance(policy, _DerivedArgument):
             policy_code = "argument-derived"
-            has_default = dependency.default_value is not legacy.EMPTY
+            has_default = dependency.default_value is not EMPTY
             context = ParameterContext(
                 name=dependency.name,
                 annotation=dependency.service_type,
@@ -4702,7 +4708,7 @@ class _Compiler:
                 path=self._current_path(dependency.service_type),
             )
 
-        if value is not legacy.EMPTY and value is not INJECT:
+        if value is not EMPTY and value is not INJECT:
             component, _ = self._draft(
                 component_id=f"value:{parent.occurrence_id}:{dependency.name}",
                 service_type=dependency.service_type,
@@ -5194,7 +5200,7 @@ class _Compiler:
                     path=self._current_path(definition.configuration_fn),
                 )
             try:
-                dependencies = legacy._set_up_dependencies(
+                dependencies = _set_up_dependencies(
                     definition.configuration_fn,
                     cast(Any, _arguments_to_dependency_config(definition.arguments)),
                 )

@@ -12,6 +12,7 @@ import clean_ioc.factories as factories
 from clean_ioc import (
     ContainerBuilder,
     ScopeBuilder,
+    _dependencies,
     _legacy_configuration,
     arguments,
     container,
@@ -114,6 +115,7 @@ def test_container_keeps_importable_names_used_by_compilation():
     assert container.PartialNode is tooling.PartialNode
     assert container.PreferenceStageDecision is tooling.PreferenceStageDecision
     assert container.default_parameter_value_factory is _legacy_configuration.default_parameter_value_factory
+    assert container.default_parameter_value_factory is _dependencies.DependencySettings().value_factory
 
 
 def test_boundary_api_exposes_live_composition_without_legacy_installation_aliases():

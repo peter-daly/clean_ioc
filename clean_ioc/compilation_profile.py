@@ -11,6 +11,7 @@ import types
 from dataclasses import dataclass
 from typing import Any, Callable, get_args, get_origin
 
+from ._dependencies import _default_dependency_label
 from .compilation_budget import CompilationBudgetExhaustion, _BudgetStop
 
 
@@ -36,6 +37,8 @@ def _safe_definition(value: Any, depth: int) -> str:
             label += "]"
         return label[:240]
     if isinstance(value, (type, types.FunctionType, types.BuiltinFunctionType)):
+        if (label := _default_dependency_label(value)) is not None:
+            return label
         module = getattr(value, "__module__", "")
         name = getattr(value, "__qualname__", "")
         if isinstance(module, str) and isinstance(name, str):

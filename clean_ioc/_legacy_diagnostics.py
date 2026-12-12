@@ -7,10 +7,10 @@ from html import escape
 from typing import Any, Iterable, cast, get_args, get_origin
 
 from ._activation import _requires_async
+from ._dependencies import _Dependency, default_parameter_value_factory
 from ._legacy import (
     EMPTY,
     CurrentGraph,
-    Dependency,
     DependencyContext,
     DependencyGraph,
     DependencyNode,
@@ -21,7 +21,6 @@ from ._legacy import (
     _Registration,
     default_registration_filter,
 )
-from ._legacy_configuration import default_parameter_value_factory
 
 
 def use_default_value(default_value: Any, _: Any) -> Any:
@@ -203,7 +202,7 @@ class _Planner:
             implementation=DependencyGraph,
             lifespan=Lifespan.per_resolution,
         )
-        dependency = Dependency(
+        dependency = _Dependency(
             name="__ROOT__",
             parent_implementation=DependencyGraph,
             service_type=service_type,
@@ -242,7 +241,7 @@ class _Planner:
             self.issues.append(issue)
 
     @staticmethod
-    def _dependency_is_supplied(dependency: Dependency) -> bool:
+    def _dependency_is_supplied(dependency: _Dependency) -> bool:
         value_factory = dependency.settings.value_factory
         if value_factory is dont_use_default_value:
             return False
@@ -250,7 +249,7 @@ class _Planner:
             return dependency.default_value is not EMPTY
         return True
 
-    def _find_registrations(self, dependency: Dependency, parent_node: DependencyNode) -> list[_Registration]:
+    def _find_registrations(self, dependency: _Dependency, parent_node: DependencyNode) -> list[_Registration]:
         service_type = dependency.service_type
         registrations = self.scope.find_registrations(
             service_type=service_type,
@@ -273,7 +272,7 @@ class _Planner:
 
     def _plan_dependency(
         self,
-        dependency: Dependency,
+        dependency: _Dependency,
         parent_node: DependencyNode,
         *,
         argument: str | None,
@@ -293,7 +292,7 @@ class _Planner:
                 argument=argument,
             )
 
-        if dependency.is_dependency_context:
+        if dependency.service_type == DependencyContext:
             return DependencyPlanNode(
                 service_type=DependencyContext,
                 implementation=DependencyContext,
@@ -302,7 +301,7 @@ class _Planner:
                 argument=argument,
             )
 
-        if dependency.is_current_graph:
+        if dependency.service_type == CurrentGraph:
             return DependencyPlanNode(
                 service_type=CurrentGraph,
                 implementation=CurrentGraph,
@@ -313,7 +312,7 @@ class _Planner:
 
         if dependency.generic_collection_type:
             element_type = get_args(dependency.service_type)[0]
-            element_dependency = Dependency(
+            element_dependency = _Dependency(
                 name=dependency.name,
                 parent_implementation=dependency.parent_implementation,
                 service_type=element_type,

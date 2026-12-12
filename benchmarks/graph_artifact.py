@@ -19,6 +19,7 @@ from typing import Any, TextIO, cast, get_args, get_origin
 
 from clean_ioc import Container, arguments, component_filters, components, container, metadata, providers, tooling
 from clean_ioc import _decorator_templates as templates
+from clean_ioc import _dependencies as dependencies
 from clean_ioc import _legacy as legacy
 from clean_ioc import _legacy_configuration as configuration
 from clean_ioc._compact_index import _CompactIndex
@@ -60,12 +61,12 @@ _DATACLASSES = (
     tooling.TemplateSourceDecision,
     tooling.VerificationReport,
     templates.RegistrationInfo,
-    configuration.DependencySettings,
+    dependencies.DependencySettings,
     arguments._FixedArgument,
     arguments._SelectArgument,
     metadata.Tag,
 )
-_SLOTTED = (components._ComponentGraph, components.Component, legacy._Registration, legacy.Dependency)
+_SLOTTED = (components._ComponentGraph, components.Component, legacy._Registration, dependencies._Dependency)
 _CLASSES = {f"{cls.__module__}:{cls.__qualname__}": cls for cls in (*_DATACLASSES, *_SLOTTED)}
 _FIELDS = {
     cls: tuple(field.name for field in dataclasses.fields(cls) if field.name != "_inspection_lifetime")
@@ -75,7 +76,7 @@ _FIELDS = {
 }
 _SPECIAL_SYMBOLS = {
     id(legacy.default_parent_node_filter): ("clean_ioc._legacy", "default_parent_node_filter"),
-    id(configuration.EMPTY): ("clean_ioc._legacy_configuration", "EMPTY"),
+    id(dependencies.EMPTY): ("clean_ioc._dependencies", "EMPTY"),
     id(configuration.UNKNOWN): ("clean_ioc._legacy_configuration", "UNKNOWN"),
 }
 _ALIAS_ORIGINS = (

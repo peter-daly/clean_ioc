@@ -45,6 +45,7 @@ from ._decorator_templates import (
     _TemplateExpansion,
     _TemplateSourceSelection,
 )
+from ._dependencies import _Dependency, _set_up_dependencies
 from ._plans import _GraphExplanationSidecars
 from ._registration_templates import (
     RegistrationTemplate,
@@ -106,7 +107,7 @@ from .type_aliases import TypeAliasNormalizationError, alias_label, is_new_type
 from .warmup import WarmupTarget
 
 
-def _normalize_dependency_aliases(dependencies: dict[str, legacy.Dependency]) -> None:
+def _normalize_dependency_aliases(dependencies: dict[str, _Dependency]) -> None:
     for dependency in dependencies.values():
         dependency.service_type = _container.normalize_type_alias(dependency.service_type)
         origin = get_origin(dependency.service_type)
@@ -131,7 +132,7 @@ def _normalize_layer_aliases(layer: _Layer) -> _Layer:
                 if registration.id in layer.pattern_ids:
                     try:
                         patterns.validate_pattern(canonical_service)
-                        if get_origin(canonical_service) in legacy.Dependency.GENERIC_COLLECTION_MAPPINGS or get_origin(
+                        if get_origin(canonical_service) in _Dependency.GENERIC_COLLECTION_MAPPINGS or get_origin(
                             canonical_service
                         ) in (Provider, AsyncProvider, ManagedProvider, AsyncManagedProvider):
                             raise patterns.PatternError(
@@ -175,7 +176,7 @@ def _normalize_layer_aliases(layer: _Layer) -> _Layer:
                     settings = {name: dependency.settings for name, dependency in registration.dependencies.items()}
                     registration.implementation = canonical_implementation
                     registration.activator_class = _classify_factory(canonical_implementation)
-                    registration.dependencies = legacy._set_up_dependencies(canonical_implementation, settings)
+                    registration.dependencies = _set_up_dependencies(canonical_implementation, settings)
                 registration.service_type = canonical_service
                 registration._generic_mapping = None
                 _normalize_dependency_aliases(registration.dependencies)

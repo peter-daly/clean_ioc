@@ -18,6 +18,7 @@ from ._decorator_templates import (
     _GeneratedDecoratorDefinition,
     _TemplateSourceSelection,
 )
+from ._dependencies import DependencySettings, _Dependency
 from ._origins import _SYNTHETIC_ORIGIN, _Origin, _Source
 from ._registration_templates import _GeneratedRegistration, _RegistrationTemplateDefinition
 from .boundaries import Expose, Use
@@ -208,7 +209,7 @@ def _collection_request(service_type: Any) -> tuple[type, Any] | None:
     if isinstance(service_type, type):
         return None
     origin = get_origin(service_type)
-    collection_type = legacy.Dependency.GENERIC_COLLECTION_MAPPINGS.get(origin)
+    collection_type = _Dependency.GENERIC_COLLECTION_MAPPINGS.get(origin)
     arguments = get_args(service_type)
     if collection_type is None or not arguments:
         return None
@@ -485,17 +486,17 @@ class _CapturedDependency:
     settings: tuple[tuple[str, Any], ...]
 
     @classmethod
-    def capture(cls, dependency: legacy.Dependency) -> _CapturedDependency:
+    def capture(cls, dependency: _Dependency) -> _CapturedDependency:
         return cls(
-            tuple((name, getattr(dependency, name)) for name in legacy.Dependency.__slots__ if name != "settings"),
+            tuple((name, getattr(dependency, name)) for name in _Dependency.__slots__ if name != "settings"),
             tuple((item.name, getattr(dependency.settings, item.name)) for item in fields(dependency.settings)),
         )
 
-    def restore(self) -> legacy.Dependency:
-        dependency = object.__new__(legacy.Dependency)
+    def restore(self) -> _Dependency:
+        dependency = object.__new__(_Dependency)
         for name, value in self.values:
             setattr(dependency, name, value)
-        dependency.settings = legacy.DependencySettings(**dict(self.settings))
+        dependency.settings = DependencySettings(**dict(self.settings))
         return dependency
 
 

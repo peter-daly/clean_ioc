@@ -36,7 +36,7 @@ from functools import wraps as wraps
 from typing import Any, TypeVar, cast, get_args, get_origin, overload
 from uuid import UUID, uuid4, uuid5
 
-from typetoolbox.generics import GenericTypeMap, get_generic_mapping
+from typetoolbox.generics import GenericTypeMap, get_generic_mapping, try_to_map_generic_args_to_specialization
 from typing_extensions import NoDefault, TypeAliasType, TypeForm
 from typing_extensions import Protocol as ExtensionsProtocol
 from typing_extensions import Self as ExtensionsSelf
@@ -82,8 +82,17 @@ from ._decorator_templates import (
 from ._decorator_templates import (
     _TemplateSourceSelection as _TemplateSourceSelection,
 )
+from ._dependencies import (
+    EMPTY,
+    DependencySettings,
+    _arguments_to_dependency_config,
+    _default_dependency_label,
+    _Dependency,
+    _get_arg_info,
+    _set_up_dependencies,
+)
+from ._dependencies import default_parameter_value_factory as default_parameter_value_factory
 from ._factory_validation import factory_result_compatibility as factory_result_compatibility
-from ._legacy_configuration import default_parameter_value_factory as default_parameter_value_factory
 from ._origins import _SYNTHETIC_ORIGIN as _SYNTHETIC_ORIGIN
 from ._origins import (
     _DeclarationOrigin,
@@ -123,12 +132,7 @@ from ._registration_templates import (
 )
 from ._service_targets import _select_service_target as _select_service_target
 from .arguments import INJECT as INJECT
-from .arguments import (
-    REMOVE,
-    _DerivedArgument,
-    _FixedArgument,
-    _SelectArgument,
-)
+from .arguments import REMOVE
 from .arguments import ParameterContext as ParameterContext
 from .boundaries import BoundaryAlias as BoundaryAlias
 from .boundaries import Expose, Use
@@ -339,6 +343,8 @@ def _filter_description(filter: ComponentFilter) -> str:
     description = getattr(filter, "__clean_ioc_description__", None)
     if isinstance(description, str) and description:
         return description
+    if (label := _default_dependency_label(filter)) is not None:
+        return label
     name = getattr(filter, "__qualname__", None) or getattr(filter, "__name__", None)
     if not isinstance(name, str) or name == "<lambda>":
         return "<anonymous-filter>"
@@ -404,34 +410,9 @@ def _merge_build_args(
     return types.MappingProxyType(values)
 
 
-def _arguments_to_dependency_config(
-    arguments: Mapping[str, Any] | None,
-    *,
-    allow_remove: bool = False,
-) -> legacy.DependencyConfig:
-    """Adapt V2 argument policies to the private signature parser."""
-
-    configured: legacy.DependencyConfig = {}
-    for name, argument in (arguments or {}).items():
-        if argument is REMOVE:
-            if not allow_remove:
-                raise ValueError("REMOVE is only valid when patching arguments")
-            configured[name] = legacy.RemoveDependencySetting
-        elif isinstance(argument, _SelectArgument):
-            configured[name] = legacy.DependencySettings(
-                value_factory=cast(Any, argument),
-                filter=argument.filter,
-            )
-        elif isinstance(argument, _DerivedArgument):
-            configured[name] = legacy.DependencySettings(value_factory=cast(Any, argument))
-        else:
-            configured[name] = legacy.DependencySettings(value_factory=cast(Any, _FixedArgument(argument)))
-    return configured
-
-
 def _validate_dependency_names(
     implementation: Any,
-    dependencies: Mapping[str, legacy.Dependency],
+    dependencies: Mapping[str, _Dependency],
 ) -> None:
     """Reject configured names that activation cannot pass to the callable."""
 
@@ -1029,7 +1010,7 @@ def _specialized_factory_dependencies(
     explicit_specialization: object | None,
     *,
     capture_annotations: bool = True,
-) -> tuple[dict[str, legacy.Dependency], tuple[tuple[str, Any, Any], ...], Any]:
+) -> tuple[dict[str, _Dependency], tuple[tuple[str, Any, Any], ...], Any]:
     factory = cast(Callable[..., Any], registration.implementation)
     annotations = tuple(dependency.service_type for dependency in registration.dependencies.values())
     unsupported = sorted(
@@ -1168,12 +1149,12 @@ def _specialized_factory_dependencies(
         result_annotation = _resolve_factory_typevars(result_annotation, result_bindings)
     if not typevars:
         return registration.dependencies, (), result_annotation
-    dependencies: dict[str, legacy.Dependency] = {}
+    dependencies: dict[str, _Dependency] = {}
     annotations: list[tuple[str, Any, Any]] = []
     for name, dependency in registration.dependencies.items():
         before = dependency.declared_service_type
         after = _resolve_factory_typevars(dependency.service_type, bindings)
-        specialized = legacy.Dependency(
+        specialized = _Dependency(
             name=dependency.name,
             parent_implementation=factory,
             service_type=after,
@@ -1189,12 +1170,12 @@ def _specialized_factory_dependencies(
 
 def _specialized_fallback_dependencies(
     registration: legacy._Registration, service_type: Any, *, capture_annotations: bool = True
-) -> tuple[dict[str, legacy.Dependency], tuple[tuple[str, Any, Any], ...]]:
+) -> tuple[dict[str, _Dependency], tuple[tuple[str, Any, Any], ...]]:
     implementation = registration.implementation
     if not getattr(implementation, "__parameters__", ()):
         return registration.dependencies, ()
     source = get_origin(service_type)
-    projected = legacy.try_to_map_generic_args_to_specialization(source, implementation)
+    projected = try_to_map_generic_args_to_specialization(source, implementation)
     if projected is source:
         parameters = getattr(source, "__parameters__", ())
         projected = source[parameters] if parameters else source
@@ -1204,11 +1185,11 @@ def _specialized_fallback_dependencies(
         )
     except patterns.PatternError as error:
         raise ContainerBuildError(str(error), code="invalid-generic-specialization") from error
-    dependencies: dict[str, legacy.Dependency] = {}
+    dependencies: dict[str, _Dependency] = {}
     annotations: list[tuple[str, Any, Any]] = []
     for name, dependency in registration.dependencies.items():
         after = _resolve_factory_typevars(dependency.service_type, bindings)
-        specialized = legacy.Dependency(
+        specialized = _Dependency(
             name=name,
             parent_implementation=implementation,
             service_type=after,
@@ -2542,7 +2523,7 @@ class _DecoratorActivation:
     implementation: type | Callable[..., Any]
     activator_class: type[Activator]
     decorated_arg: str
-    dependencies: dict[str, legacy.Dependency]
+    dependencies: dict[str, _Dependency]
 
 
 def _decorated_dependency_matches(annotation: Any, service_type: Any) -> bool:
@@ -2600,11 +2581,11 @@ def _materialize_decorator(
     label = qualified_name(definition.decorator_type)
     source: type | Callable[..., Any] = definition.decorator_type
     if isinstance(source, type) and GenericTypeMap(source).is_mapping_generic():
-        projected = legacy.try_to_map_generic_args_to_specialization(source, implementation_type)
+        projected = try_to_map_generic_args_to_specialization(source, implementation_type)
         if GenericTypeMap(projected).is_mapping_specialized():
             source = legacy.create_generic_decorator_type(cast(type, projected))
     try:
-        dependencies = legacy._set_up_dependencies(
+        dependencies = _set_up_dependencies(
             source,
             cast(Any, _arguments_to_dependency_config(definition.arguments)),
         )
@@ -2636,8 +2617,8 @@ def _materialize_decorator(
                     origin=definition.origin,
                     path=path,
                 )
-            dependencies[definition.decorated_arg] = legacy.Dependency(
-                definition.decorated_arg, source, service_type, legacy.DependencySettings(), legacy.EMPTY
+            dependencies[definition.decorated_arg] = _Dependency(
+                definition.decorated_arg, source, service_type, DependencySettings(), EMPTY
             )
         decorated_arg = definition.decorated_arg
     else:
@@ -2669,7 +2650,7 @@ def _materialize_decorator(
             # Implementation projection can replace a bounded TypeVar with its
             # broad bound. Audit the authored generic contract in that case.
             try:
-                declared_dependencies = legacy._set_up_dependencies(definition.decorator_type, {})
+                declared_dependencies = _set_up_dependencies(definition.decorator_type, {})
             except MemoryError:
                 raise
             except Exception as error:
@@ -2758,7 +2739,7 @@ def _materialize_decorator(
             )
 
     specialized_dependencies = {
-        name: legacy.Dependency(
+        name: _Dependency(
             name=dependency.name,
             parent_implementation=implementation,
             service_type=_resolve_factory_typevars(dependency.service_type, bindings),
@@ -2819,7 +2800,7 @@ def _materialize_generated_decorator(
 ) -> _DecoratorActivation:
     """Bind the decorated contract independently of source specialization.
 
-    Read original signature annotations before legacy Dependency's name-based
+    Read original signature annotations before the usual name-based
     generic inference. Only this generated path uses identity-keyed substitution;
     ordinary decorators retain their established materialization behavior.
     """
@@ -2829,7 +2810,7 @@ def _materialize_generated_decorator(
     label = qualified_name(source)
     try:
         try:
-            infos = legacy._get_arg_info(signature_source)
+            infos = _get_arg_info(signature_source)
         except MemoryError:
             raise
         except Exception as error:
@@ -2838,25 +2819,25 @@ def _materialize_generated_decorator(
                 code="invalid-decorator",
             ) from error
         settings = _arguments_to_dependency_config(definition.arguments)
-        # Dependency performs legacy inference for a class parent. A neutral
+        # Argument metadata performs name-based inference for a class parent. A neutral
         # callable retains the exact annotation until our identity binding below.
         dependencies = {
-            name: legacy.Dependency(
+            name: _Dependency(
                 name,
                 _materialize_generated_decorator,
                 info.arg_type,
-                settings.get(name, legacy.DependencySettings()),
+                settings.get(name, DependencySettings()),
                 info.default_value,
             )
             for name, info in infos.items()
         }
         for name in settings.keys() - dependencies.keys():
-            dependencies[name] = legacy.Dependency(
+            dependencies[name] = _Dependency(
                 name,
                 _materialize_generated_decorator,
                 Any,
                 settings[name],
-                legacy.EMPTY,
+                EMPTY,
             )
         if _analysis_active():
             _verify_check(
@@ -2908,8 +2889,8 @@ def _materialize_generated_decorator(
                     origin=definition.origin,
                     path=path,
                 )
-            dependencies[decorated_arg] = legacy.Dependency(
-                decorated_arg, signature_source, definition.service_type, legacy.DependencySettings(), legacy.EMPTY
+            dependencies[decorated_arg] = _Dependency(
+                decorated_arg, signature_source, definition.service_type, DependencySettings(), EMPTY
             )
             annotations[decorated_arg] = definition.service_type
         bindings = _bind_typevar_identities(annotations[decorated_arg], definition.service_type)
@@ -2973,7 +2954,7 @@ def _materialize_generated_decorator(
         dependencies.pop(decorated_arg)
         specialized = {}
         for name, dependency in dependencies.items():
-            item = legacy.Dependency(
+            item = _Dependency(
                 name,
                 _materialize_generated_decorator,
                 resolved[name],
@@ -5720,7 +5701,7 @@ def _observe_execution_plan(
         label = "request " + qualified_name(service_type)
         request_labels[service_type] = label
         catalog[label] = (None, "request")
-        for origin in legacy.Dependency.GENERIC_COLLECTION_MAPPINGS:
+        for origin in _Dependency.GENERIC_COLLECTION_MAPPINGS:
             collection_label = "request " + qualified_name(origin) + "[" + qualified_name(service_type) + "]"
             request_labels[(origin, service_type)] = collection_label
             catalog[collection_label] = (None, "request")

@@ -31,6 +31,7 @@ from typing import (
     overload,
 )
 
+from ._dependencies import _default_dependency_label
 from .compilation_budget import CompilationBudgetExhaustion
 from .components import (
     Component,
@@ -1444,6 +1445,8 @@ def _render_qualified_name(value: Any, render_name: Callable[[Any], str]) -> str
         rendered = ", ".join(render_name(argument) for argument in arguments)
         return f"{render_name(origin)}[{rendered}]"
     if isinstance(value, type) or inspect.isroutine(value):
+        if (label := _default_dependency_label(value)) is not None:
+            return label
         module = getattr(value, "__module__", None)
         qualname = getattr(value, "__qualname__", None) or getattr(value, "__name__", None)
         if isinstance(qualname, str) and isinstance(module, str | type(None)):
