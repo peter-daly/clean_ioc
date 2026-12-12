@@ -58,7 +58,8 @@ manifests or fingerprints.
 
 ## Available policy types
 
-Import these factories from `clean_ioc.policies` or directly from `clean_ioc`:
+Import `PolicyPack` and these factories from `clean_ioc.policies`. Existing imports from `clean_ioc` are supported
+for compatibility.
 
 | Factory | Checks | Configuration |
 | --- | --- | --- |

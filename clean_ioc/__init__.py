@@ -1,5 +1,8 @@
 """Clean IoC's public API."""
 
+from importlib import import_module as _import_module
+from typing import TYPE_CHECKING as _TYPE_CHECKING
+
 from ._decorator_templates import DecoratorTemplate, RegistrationInfo
 from ._registration_templates import RegistrationTemplate
 from .arguments import INJECT, REMOVE, ParameterContext, build_arg, derive, generic_arg, inject, select
@@ -45,49 +48,8 @@ from .container import (
     UndeclaredScopeSlotError,
     VerificationRuntimeUnavailableError,
 )
-from .graph_analysis import (
-    ActivationObligation,
-    ActivationReport,
-    ActivationScenario,
-    ContextualCacheCertainty,
-    ContextualCacheFinding,
-    DependencyImpact,
-    ExecutionRelationship,
-    GraphIndex,
-    GraphReference,
-    GraphRelationship,
-    GraphSelectionError,
-    GraphSlice,
-    ImpactRoot,
-    SharedDependency,
-    SharingGroup,
-    SharingReport,
-)
 from .instrumentation import DurationSummary, Instrumentation, ProfileRecord, ResolutionProfile, ResolutionProfiler
-from .matrix import (
-    BuildMatrix,
-    BuildVariant,
-    MatrixContext,
-    MatrixPolicy,
-    MatrixReport,
-    VariantReport,
-    require_valid_variants,
-    same_entrypoints,
-    semantic_drift,
-)
 from .metadata import Tag
-from .policies import (
-    Layer,
-    PolicyPack,
-    PolicyPackEntry,
-    capability_boundary,
-    forbid_dependency,
-    forbid_runtime_access,
-    layering,
-    require_decorator,
-    require_lifespan,
-    require_tags,
-)
 from .preferences import ComponentPreference, prefer
 from .provider_maps import ProviderMapGroup
 from .providers import AsyncManagedProvider, AsyncProvider, ManagedProvider, Provider
@@ -136,6 +98,108 @@ from .tooling import (
     VerificationStageOutcome,
 )
 from .warmup import WarmupError, WarmupPlan, WarmupPlanInfo, WarmupReport, WarmupResult, WarmupTarget, WarmupTargetInfo
+
+if _TYPE_CHECKING:
+    from . import graph_analysis as graph_analysis
+    from . import matrix as matrix
+    from . import policies as policies
+    from . import sarif as sarif
+    from .graph_analysis import (
+        ActivationObligation,
+        ActivationReport,
+        ActivationScenario,
+        ContextualCacheCertainty,
+        ContextualCacheFinding,
+        DependencyImpact,
+        ExecutionRelationship,
+        GraphIndex,
+        GraphReference,
+        GraphRelationship,
+        GraphSelectionError,
+        GraphSlice,
+        ImpactRoot,
+        SharedDependency,
+        SharingGroup,
+        SharingReport,
+    )
+    from .matrix import (
+        BuildMatrix,
+        BuildVariant,
+        MatrixContext,
+        MatrixPolicy,
+        MatrixReport,
+        VariantReport,
+        require_valid_variants,
+        same_entrypoints,
+        semantic_drift,
+    )
+    from .policies import (
+        Layer,
+        PolicyPack,
+        PolicyPackEntry,
+        capability_boundary,
+        forbid_dependency,
+        forbid_runtime_access,
+        layering,
+        require_decorator,
+        require_lifespan,
+        require_tags,
+    )
+else:
+    _LAZY_EXPORTS = {
+        "graph_analysis": "graph_analysis",
+        "ActivationObligation": "graph_analysis",
+        "ActivationReport": "graph_analysis",
+        "ActivationScenario": "graph_analysis",
+        "ContextualCacheCertainty": "graph_analysis",
+        "ContextualCacheFinding": "graph_analysis",
+        "DependencyImpact": "graph_analysis",
+        "ExecutionRelationship": "graph_analysis",
+        "GraphIndex": "graph_analysis",
+        "GraphReference": "graph_analysis",
+        "GraphRelationship": "graph_analysis",
+        "GraphSelectionError": "graph_analysis",
+        "GraphSlice": "graph_analysis",
+        "ImpactRoot": "graph_analysis",
+        "SharedDependency": "graph_analysis",
+        "SharingGroup": "graph_analysis",
+        "SharingReport": "graph_analysis",
+        "matrix": "matrix",
+        "BuildMatrix": "matrix",
+        "BuildVariant": "matrix",
+        "MatrixContext": "matrix",
+        "MatrixPolicy": "matrix",
+        "MatrixReport": "matrix",
+        "VariantReport": "matrix",
+        "require_valid_variants": "matrix",
+        "same_entrypoints": "matrix",
+        "semantic_drift": "matrix",
+        "policies": "policies",
+        "Layer": "policies",
+        "PolicyPack": "policies",
+        "PolicyPackEntry": "policies",
+        "capability_boundary": "policies",
+        "forbid_dependency": "policies",
+        "forbid_runtime_access": "policies",
+        "layering": "policies",
+        "require_decorator": "policies",
+        "require_lifespan": "policies",
+        "require_tags": "policies",
+        "sarif": "sarif",
+    }
+
+    def __getattr__(name: str) -> object:
+        module_name = _LAZY_EXPORTS.get(name)
+        if module_name is None:
+            raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+        module = _import_module(f".{module_name}", __name__)
+        value = module if name == module_name else getattr(module, name)
+        globals()[name] = value
+        return value
+
+    def __dir__() -> list[str]:
+        return sorted(globals().keys() | _LAZY_EXPORTS.keys())
+
 
 __all__ = [
     "VerificationReport",

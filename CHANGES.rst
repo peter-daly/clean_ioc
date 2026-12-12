@@ -5,6 +5,9 @@ Unreleased
     verification report ``ambiguous-selection`` when two or more candidates
     remain tied in the winning declaration layer and tier.
 
+    Load graph analysis, build matrices, and policy helpers on demand.
+    Existing imports from ``clean_ioc`` continue to work.
+
     Deprecate ``require_valid_variants()``. Build matrices enforce variant
     validity automatically. Replace
     ``policies=(require_valid_variants(), same_entrypoints())`` with

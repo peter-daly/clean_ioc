@@ -289,7 +289,9 @@ three ideas separate:
 - activation obligations: what resolving a root can require immediately and what is deferred behind providers.
 
 ```python
-impact = analysis.graph.dependents(PaymentGateway, match="registration")
+from clean_ioc.graph_analysis import DependencyImpact
+
+impact: DependencyImpact = analysis.graph.dependents(PaymentGateway, match="registration")
 print(impact.to_text())
 
 sharing = analysis.graph.sharing_report(Database)

@@ -168,7 +168,8 @@ architecture layers, metadata and lifespan conventions, required decorators, AST
 composition, reusable rule factories, bundles, overlays, warnings, and CI policy.
 
 [Policy helpers and packs](docs/policies.md) supply standard validation rules for layers, dependencies, decorators,
-lifespans, runtime access, tags, and capabilities. `PolicyPack("architecture", [rule, expensive_rule])` groups ordinary callbacks for analysis.
+lifespans, runtime access, tags, and capabilities. Import `PolicyPack` and the rule factories from `clean_ioc.policies`.
+`PolicyPack("architecture", [rule, expensive_rule])` groups ordinary callbacks for analysis.
 
 ## Graph inspection
 
@@ -184,6 +185,8 @@ analysis.graph.manifest().to_json()
 analysis.graph.ownership_report().to_json()
 analysis.graph.sharing_report().to_json()
 ```
+
+Import graph analysis types such as `SharingReport` from `clean_ioc.graph_analysis`.
 
 Use `root_policy="dependency_only"` for a helper that should be retained only when another root needs it. `build()` omits unused dependency-only registrations from execution. `verify()` inspects and validates them without exposing runtime roots. `mark_entrypoint()` still marks collection and filtered requests.
 
@@ -210,8 +213,8 @@ architectural drift.
 
 [Build-variant matrices](docs/build-matrices.md) check supported environments, tenants, or feature configurations from
 fresh builders. They aggregate completed analysis findings, compare each valid variant with a named reference, and
-support entry-point and graph-drift policies. Use `BuildMatrix(...).check().assert_valid()` in tests or the `matrix`
-command for text, JSON, and SARIF reports.
+support entry-point and graph-drift policies. Import `BuildMatrix` from `clean_ioc.matrix` and use
+`BuildMatrix(...).check().assert_valid()` in tests, or use the `matrix` command for text, JSON, and SARIF reports.
 
 [SARIF reporting](docs/sarif.md) exports validation findings with registration sources and dependency code flows for
 CI review. Structural failures also produce a report; text and JSON retain their existing shapes.
