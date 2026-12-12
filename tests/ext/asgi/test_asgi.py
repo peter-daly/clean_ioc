@@ -202,3 +202,73 @@ async def test_lifespan_owns_root_singletons_until_shutdown():
 def test_get_scope_rejects_an_unwrapped_application():
     with pytest.raises(ASGIIntegrationError, match="Clean IoC operation scope"):
         get_scope(_http_scope("/"))
+
+
+@pytest.mark.parametrize("scope_type", ["http", "websocket"])
+@pytest.mark.parametrize("observed", [False, True])
+async def test_operation_isolates_warmed_scoped_cache_but_inherits_inputs_and_singletons(scope_type, observed):
+    from clean_ioc import Instrumentation, ResolutionProfiler
+
+    closed = []
+
+    class Input:
+        pass
+
+    class Singleton:
+        pass
+
+    class Resource:
+        def __init__(self, value: Input, singleton: Singleton):
+            self.value = value
+            self.singleton = singleton
+
+    async def resource_factory(value: Input, singleton: Singleton):
+        resource = Resource(value, singleton)
+        try:
+            yield resource
+        finally:
+            closed.append(resource)
+
+    builder = ContainerBuilder()
+    builder.declare_slot(Input, target="scoped")
+    builder.register(Singleton, lifespan="singleton")
+    builder.register(Resource, factory=resource_factory, lifespan="scoped")
+    profiler = ResolutionProfiler() if observed else None
+    container = builder.build(instrumentation=Instrumentation(profiler) if profiler else None)
+    value = Input()
+    container.provide(Input, value)
+    root = await container.resolve_async(Resource)
+    async with container.new_scope() as ordinary:
+        assert await ordinary.resolve_async(Resource) is root
+
+    operations = []
+
+    async def endpoint(scope, receive, send):
+        operation = get_scope(scope)
+        resource = await operation.resolve_async(Resource)
+        assert await operation.resolve_async(Resource) is resource
+        async with operation.new_scope() as nested:
+            assert await nested.resolve_async(Resource) is resource
+        assert resource.value is value
+        assert resource.singleton is root.singleton
+        operations.append(resource)
+
+    app = CleanIocMiddleware(endpoint, root_scope=container)
+
+    async def receive():
+        return {"type": "websocket.connect"}
+
+    async def send(message):
+        pass
+
+    for _ in range(2):
+        await app({"type": scope_type}, receive, send)
+
+    assert operations[0] is not root
+    assert operations[1] is not root
+    assert operations[0] is not operations[1]
+    assert closed == operations
+    if profiler:
+        assert any(record.kind == "request" and record.completed >= 3 for record in profiler.report().records)
+    await container.__aexit__(None, None, None)
+    assert closed == [*operations, root]
