@@ -31,7 +31,7 @@ Small, shallow graphs should still prefer manual wiring.
 
 ## The 20-second demo
 
-Show a missing component failing at `build()` before constructors run. Add it, build successfully, then patch `DependencyNode` to raise if instantiated and resolve the service anyway. Finish with a FastAPI request slot:
+Show a missing component failing at `build()` before constructors run. Add it, build successfully, and resolve the service from the compiled plan. Finish with a FastAPI request slot:
 
 ```python
 builder.declare_slot(RequestContext, target="scoped")

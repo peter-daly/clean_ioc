@@ -8,8 +8,6 @@ from dataclasses import dataclass, field, fields, replace
 from typing import Any
 from uuid import uuid4
 
-from . import _legacy as legacy
-
 # Keep the module available for runtime type hints and resolve concrete step
 # types only when traversing a plan.
 from . import container as _container
@@ -489,8 +487,8 @@ def _required_container_slots(plan: _ExecutionPlan) -> tuple[_SlotInput, ...]:
     if not any(slot.scope == "container" for slot in plan.slot_inputs):
         return ()
     required: dict[tuple[Any, ...], _SlotInput] = {}
-    managed_types = (_container.ResolutionContext, legacy.CurrentGraph)
-    task_types = (*managed_types, _container.Scope, legacy.Scope, legacy.Resolver, legacy.ScopeCreator)
+    managed_types = (_container.ResolutionContext,)
+    task_types = (*managed_types, _container.Scope)
     pending: list[tuple[Any, tuple[type, ...]]] = [(plan.roots, ()), (plan.provider_roots, ()), (plan.warmup_steps, ())]
     seen: set[tuple[int, tuple[type, ...]]] = set()
     carriers = (

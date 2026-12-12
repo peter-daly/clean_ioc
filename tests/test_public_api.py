@@ -13,7 +13,6 @@ from clean_ioc import (
     ContainerBuilder,
     ScopeBuilder,
     _dependencies,
-    _legacy_configuration,
     arguments,
     components,
     container,
@@ -28,6 +27,10 @@ from clean_ioc import (
         "clean_ioc.core",
         "clean_ioc.configuration",
         "clean_ioc.diagnostics",
+        "clean_ioc._legacy",
+        "clean_ioc._legacy_configuration",
+        "clean_ioc._legacy_diagnostics",
+        "clean_ioc._legacy_registration_filters",
         "clean_ioc.list_reduction_filters",
         "clean_ioc.node_filters",
         "clean_ioc.registration_filters",
@@ -116,7 +119,7 @@ def test_container_keeps_importable_names_used_by_compilation():
     assert container.PartialEdge is tooling.PartialEdge
     assert container.PartialNode is tooling.PartialNode
     assert container.PreferenceStageDecision is tooling.PreferenceStageDecision
-    assert container.default_parameter_value_factory is _legacy_configuration.default_parameter_value_factory
+    assert container.default_parameter_value_factory is _dependencies.default_parameter_value_factory
     assert container.default_parameter_value_factory is _dependencies.DependencySettings().value_factory
 
 

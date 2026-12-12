@@ -13,7 +13,7 @@ from collections.abc import AsyncIterator, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager
 from typing import Any, Callable, Generic, ParamSpec, TypeVar, cast, get_args
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 import pytest
 from assertive import was_called
@@ -39,6 +39,7 @@ from clean_ioc import (
     inject,
     select,
 )
+from clean_ioc.components import _ComponentGraph
 from tests.verification_helpers import present
 
 T = TypeVar("T")
@@ -445,7 +446,7 @@ def test_scope_builder_singleton_finalizers_are_owned_by_built_scope():
     assert events == [("enter", resource), ("exit", resource)]
 
 
-def test_runtime_resolution_does_not_allocate_legacy_dependency_nodes():
+async def test_runtime_resolution_uses_compiled_steps_without_building_a_graph(monkeypatch):
     class Dependency:
         pass
 
@@ -456,10 +457,15 @@ def test_runtime_resolution_does_not_allocate_legacy_dependency_nodes():
     builder = ContainerBuilder()
     builder.register(Dependency)
     builder.register(Service)
-    container = builder.build()
 
-    with patch("clean_ioc._legacy.DependencyNode", side_effect=AssertionError("runtime graph allocation")):
+    def forbid_graph_construction(*args, **kwargs):
+        pytest.fail("Runtime resolution must not construct a dependency graph")
+
+    async with builder.build() as container:
+        monkeypatch.setattr(_ComponentGraph, "__init__", forbid_graph_construction)
+        monkeypatch.setattr(_ComponentGraph, "add", forbid_graph_construction)
         assert isinstance(container.resolve(Service).dependency, Dependency)
+        assert isinstance((await container.resolve_async(Service)).dependency, Dependency)
 
 
 def test_per_resolution_scoped_singleton_and_transient_lifespans():

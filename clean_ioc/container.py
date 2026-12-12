@@ -43,7 +43,6 @@ from typing_extensions import NoDefault, TypeAliasType, TypeForm
 from typing_extensions import Protocol as ExtensionsProtocol
 from typing_extensions import Self as ExtensionsSelf
 
-from . import _legacy as legacy
 from . import _plans
 from . import registration_patterns as patterns
 from ._activation import Activator, _classify_factory
@@ -715,7 +714,7 @@ class ProviderScopeClosedError(ScopeClosedError):
 
 
 class ResolutionContext:
-    """Resolve an already-compiled component inside the current object graph."""
+    """Resolve an already-compiled component within the current resolution."""
 
     __slots__ = ("_context", "_requests")
 
@@ -1396,7 +1395,7 @@ class _ScopeStep(_Step):
     def resolve(self, context: _RuntimeResolutionContext) -> Any:
         if self.requested_type is Container:
             return context.scope.container
-        if self.requested_type in (ResolutionContext, legacy.CurrentGraph):
+        if self.requested_type in (ResolutionContext,):
             return ResolutionContext(context, self.resolution_requests)
         return context.scope
 

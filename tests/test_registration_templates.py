@@ -18,7 +18,6 @@ from clean_ioc import (
     ServiceGroup,
     Tag,
     Use,
-    _legacy,
     select,
 )
 from clean_ioc import component_filters as cf
@@ -272,13 +271,7 @@ def test_boundary_template_can_use_an_explicitly_imported_source():
         assert container.resolve(Target).source is source
 
 
-def test_discovered_alias_and_private_generated_registration_survive_verified_composition(monkeypatch):
-    def forbid_legacy_registration(*args, **kwargs):
-        raise AssertionError("V2 composition used the legacy registration model")
-
-    monkeypatch.setattr(_legacy._Registration, "__init__", forbid_legacy_registration)
-    monkeypatch.setattr(_legacy._RegistrationStore, "__init__", forbid_legacy_registration)
-
+def test_discovered_alias_and_private_generated_registration_survive_verified_composition():
     t = TypeVar("t")
 
     class GenericSource(Source, Generic[t]):

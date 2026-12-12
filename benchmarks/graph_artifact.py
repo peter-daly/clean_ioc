@@ -20,7 +20,6 @@ from typing import Any, TextIO, cast, get_args, get_origin
 from clean_ioc import Container, arguments, component_filters, components, container, metadata, providers, tooling
 from clean_ioc import _decorator_templates as templates
 from clean_ioc import _dependencies as dependencies
-from clean_ioc import _legacy_configuration as configuration
 from clean_ioc._compact_index import _CompactIndex
 
 # Schema 6 belonged to the reverted subtree experiment; do not reuse it.
@@ -72,10 +71,6 @@ _FIELDS = {
     if cls in _DATACLASSES
     else tuple(name for name in cls.__slots__ if name != "_definitions")
     for cls in _CLASSES.values()
-}
-_SPECIAL_SYMBOLS = {
-    id(dependencies.EMPTY): ("clean_ioc._dependencies", "EMPTY"),
-    id(configuration.UNKNOWN): ("clean_ioc._legacy_configuration", "UNKNOWN"),
 }
 _ALIAS_ORIGINS = (
     providers.Provider,
@@ -178,8 +173,8 @@ class _Writer:
             return "str", value
         if cls is int:
             return "int", value
-        if id(value) in _SPECIAL_SYMBOLS:
-            return "symbol", self.symbol(value, *_SPECIAL_SYMBOLS[id(value)])
+        if value is dependencies.EMPTY:
+            return "symbol", self.symbol(value, dependencies.__name__, "EMPTY")
         if isinstance(value, Enum):
             return "enum", [self.symbol(cls, cls.__module__, cls.__qualname__), value.name]
         if isinstance(value, (type, FunctionType)):

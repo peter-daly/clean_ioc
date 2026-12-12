@@ -21,7 +21,6 @@ from typing import (
     get_origin,
 )
 
-from . import _legacy as legacy
 from . import _plans
 
 # These helpers and constructors are also patched through the container module
@@ -669,13 +668,14 @@ class _Compiler:
             )
 
     def _runtime_context_lifespan(self, service_type: Any, parent: Component) -> Lifespan:
-        if service_type in (ResolutionContext, legacy.CurrentGraph):
+        # Use the same annotation matching as the runtime context edge in _compile_dependency.
+        if service_type in (ResolutionContext,):
             lifespan = (
                 "transient"
                 if bool(getattr(parent.implementation, _ACTIVATION_LOCAL_CONTEXT_ATTRIBUTE, False))
                 else "per_resolution"
             )
-        elif service_type in (Scope, legacy.Scope, legacy.Resolver, legacy.ScopeCreator):
+        elif service_type in (Scope,):
             lifespan = "scoped"
         else:
             lifespan = "singleton" if service_type is Container else "transient"
@@ -4315,14 +4315,7 @@ class _Compiler:
 
     @staticmethod
     def _provider_forbidden_path(component: Component) -> tuple[Component, ...] | None:
-        forbidden_contexts = {
-            Scope,
-            ResolutionContext,
-            legacy.Scope,
-            legacy.Resolver,
-            legacy.ScopeCreator,
-            legacy.CurrentGraph,
-        }
+        forbidden_contexts = {Scope, ResolutionContext}
 
         def visit(current: Component, path: tuple[Component, ...]) -> tuple[Component, ...] | None:
             if current.kind in (ComponentKind.per_call_handle, ComponentKind.managed_provider):
@@ -4734,15 +4727,7 @@ class _Compiler:
                 else (),
             )
 
-        if dependency.service_type in (
-            Scope,
-            Container,
-            ResolutionContext,
-            legacy.Scope,
-            legacy.Resolver,
-            legacy.ScopeCreator,
-            legacy.CurrentGraph,
-        ):
+        if dependency.service_type in (Scope, Container, ResolutionContext):
             self._subplan_unsafe_epoch += 1
             effective_lifespan = self._runtime_context_lifespan(dependency.service_type, parent)
             component, _ = self._draft(

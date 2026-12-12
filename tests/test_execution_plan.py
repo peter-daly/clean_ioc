@@ -54,7 +54,7 @@ def forbid(*args, **kwargs):
 
 
 @pytest.mark.parametrize("operation", ["build", "verify"])
-def test_builders_compile_without_a_v1_container(monkeypatch, operation):
+def test_builders_declare_and_preview_before_creating_runtime_owners(monkeypatch, operation):
     item = TypeVar("item")
 
     class Handler(Generic[item]):
@@ -68,10 +68,15 @@ def test_builders_compile_without_a_v1_container(monkeypatch, operation):
         def __init__(self, handler: Handler[Leaf]):
             self.handler = handler
 
-    def prevent_v1_container(*args, **kwargs):
-        raise AssertionError("A V1 container was constructed by a builder")
+    created_owners = []
+    init_owner = compiler._RuntimeOwner.__init__
 
-    monkeypatch.setattr(compiler.legacy.Container, "__init__", prevent_v1_container)
+    def record_owner(owner):
+        init_owner(owner)
+        created_owners.append(owner)
+
+    monkeypatch.setattr(compiler._RuntimeOwner, "__init__", record_owner)
+
     source = ContainerBuilder().set_provider_roots(())
     composition = source.retain_composition()
     leaf = Leaf()
@@ -85,13 +90,16 @@ def test_builders_compile_without_a_v1_container(monkeypatch, operation):
     boundary.patch_component(Handler[Leaf], handler_id, arguments={"label": "patched"})
     assert source.get_component_ids(Endpoint) == [endpoint_id]
     assert not source.has_component(Handler[Leaf])
+    assert created_owners == []
 
     with ExitStack() as stack:
 
         def compile_runtime(builder):
             if operation == "verify":
+                owner_count = len(created_owners)
                 report = stack.enter_context(builder.verify())
                 assert report.is_valid, report.to_text()
+                assert len(created_owners) == owner_count
                 return report.create_runtime()
             return stack.enter_context(builder.build())
 
@@ -106,7 +114,9 @@ def test_builders_compile_without_a_v1_container(monkeypatch, operation):
         overlay = ScopeBuilder(parent, composition=composition).set_provider_roots(())
         service_id = overlay.register(Service)
         assert overlay.get_component_ids(Leaf) == [leaf_id]
+        assert created_owners == [parent]
         child = compile_runtime(overlay)
+        assert created_owners == [parent, child]
         assert {component.id for component in child.components} == {leaf_id, endpoint_id, service_id}
         assert {record.id for record in child.selected_registrations} == {leaf_id, endpoint_id, handler_id, service_id}
         assert child.resolve(Service).leaf is parent.resolve(Leaf) is leaf
@@ -167,10 +177,15 @@ async def test_compiled_factory_strategies_activate_and_finalize_the_pipeline(
         yield
         events.append("configure exit")
 
-    def prevent_v1_resolution(*args, **kwargs):
-        raise AssertionError("Compiled factory activation entered a V1 resolving context")
+    finalizer_contexts = []
+    add_finalizer = compiler._RuntimeResolutionContext.add_finalizer
 
-    monkeypatch.setattr(compiler.legacy, "_ResolvingContext", prevent_v1_resolution)
+    def record_finalizer(context, owner, finalizer):
+        add_finalizer(context, owner, finalizer)
+        finalizer_contexts.append(context)
+
+    monkeypatch.setattr(compiler._RuntimeResolutionContext, "add_finalizer", record_finalizer)
+
     source = ContainerBuilder().set_provider_roots(())
     source.register(Dependency, lifespan="scoped")
     source.register(Value, factory=async_value if async_factories else value, lifespan="scoped")
@@ -191,6 +206,7 @@ async def test_compiled_factory_strategies_activate_and_finalize_the_pipeline(
             runtime = source.build(instrumentation=instrumentation)
         await stack.enter_async_context(runtime)
         assert events == []
+        assert finalizer_contexts == []
         step = runtime._plan.default_roots[Product].step
         assert isinstance(step, compiler._RegistrationStep)
         expected = _activation.AsyncGeneratorActivator if async_factories else _activation.GeneratorActivator
@@ -212,6 +228,10 @@ async def test_compiled_factory_strategies_activate_and_finalize_the_pipeline(
                     assert child.resolve(Product) is resolved
                 assert isinstance(resolved, Product)
                 assert events == activation_events
+                configure_context, product_context, decorator_context = finalizer_contexts
+                assert configure_context is product_context is decorator_context
+                assert product_context.scope is child
+                assert not product_context.active
                 raise body_error
         assert caught.value is body_error
         assert events == [*activation_events, "decorator exit", "product exit"]
