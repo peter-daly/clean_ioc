@@ -2,8 +2,8 @@
 
 import gc
 import weakref
-from collections.abc import Mapping
-from contextlib import ExitStack, asynccontextmanager, contextmanager
+from collections.abc import AsyncIterator, Iterator, Mapping
+from contextlib import AsyncExitStack, ExitStack, asynccontextmanager, contextmanager
 from dataclasses import fields
 from typing import Generic, TypeVar, get_type_hints
 
@@ -17,14 +17,17 @@ from clean_ioc import (
     ContainerBuilder,
     ContainerBuildError,
     Expose,
+    Instrumentation,
     Provider,
     ProviderMapGroup,
+    ResolutionProfiler,
     ScopeBuilder,
     ScopeClosedError,
     Tag,
     VerificationRuntimeUnavailableError,
     WarmupPlan,
     WarmupTarget,
+    _activation,
     _plans,
 )
 from tests.verification_helpers import present
@@ -111,6 +114,108 @@ def test_builders_compile_without_a_v1_container(monkeypatch, operation):
         assert isinstance(inherited_handler, LeafHandler)
         assert inherited_handler.label == "patched"
         assert overlay._registration_store is None
+
+
+@pytest.mark.parametrize("operation", ["build", "verify"])
+@pytest.mark.parametrize("observed", [False, True])
+@pytest.mark.parametrize("async_factories", [False, True])
+async def test_compiled_factory_strategies_activate_and_finalize_the_pipeline(
+    monkeypatch, operation, observed, async_factories
+):
+    events = []
+
+    class Dependency:
+        def __init__(self):
+            events.append("constructor")
+
+    class Value:
+        pass
+
+    class Product:
+        pass
+
+    def value() -> Value:
+        events.append("factory")
+        return Value()
+
+    async def async_value() -> Value:
+        return value()
+
+    def product(dependency: Dependency, supplied: Value) -> Iterator[Product]:
+        assert isinstance(dependency, Dependency)
+        assert isinstance(supplied, Value)
+        events.append("product enter")
+        yield Product()
+        events.append("product exit")
+
+    async def async_product(dependency: Dependency, supplied: Value) -> AsyncIterator[Product]:
+        with contextmanager(product)(dependency, supplied) as result:
+            yield result
+
+    def decorate(inner: Product) -> Iterator[Product]:
+        events.append("decorator enter")
+        yield inner
+        events.append("decorator exit")
+
+    async def async_decorate(inner: Product) -> AsyncIterator[Product]:
+        with contextmanager(decorate)(inner) as result:
+            yield result
+
+    @contextmanager
+    def configure() -> Iterator[None]:
+        events.append("configure enter")
+        yield
+        events.append("configure exit")
+
+    def prevent_v1_resolution(*args, **kwargs):
+        raise AssertionError("Compiled factory activation entered a V1 resolving context")
+
+    monkeypatch.setattr(compiler.legacy, "_ResolvingContext", prevent_v1_resolution)
+    source = ContainerBuilder().set_provider_roots(())
+    source.register(Dependency, lifespan="scoped")
+    source.register(Value, factory=async_value if async_factories else value, lifespan="scoped")
+    source.register(Product, factory=async_product if async_factories else product, lifespan="scoped")
+    source.register_decorator(
+        Product, asynccontextmanager(async_decorate) if async_factories else contextmanager(decorate)
+    )
+    source.pre_configure(Product, configure)
+    instrumentation = Instrumentation(ResolutionProfiler()) if observed else None
+
+    activation_events = ["configure enter", "constructor", "factory", "product enter", "decorator enter"]
+    async with AsyncExitStack() as stack:
+        if operation == "verify":
+            report = stack.enter_context(source.verify())
+            report.assert_valid()
+            runtime = report.create_runtime(instrumentation=instrumentation)
+        else:
+            runtime = source.build(instrumentation=instrumentation)
+        await stack.enter_async_context(runtime)
+        assert events == []
+        step = runtime._plan.default_roots[Product].step
+        assert isinstance(step, compiler._RegistrationStep)
+        expected = _activation.AsyncGeneratorActivator if async_factories else _activation.GeneratorActivator
+        assert step.registration.activator_class is expected
+        assert step.decorators[0].source.activator_class is _activation.FactoryActivator
+        assert step.pre_configurations[0].activator_class is _activation.FactoryActivator
+
+        body_error = ValueError("scope body")
+        with pytest.raises(ValueError) as caught:
+            async with runtime.new_scope() as child:
+                if async_factories:
+                    with pytest.raises(RuntimeError, match="requires resolve_async"):
+                        child.resolve(Product)
+                    assert events == []
+                    resolved = await child.resolve_async(Product)
+                    assert await child.resolve_async(Product) is resolved
+                else:
+                    resolved = child.resolve(Product)
+                    assert child.resolve(Product) is resolved
+                assert isinstance(resolved, Product)
+                assert events == activation_events
+                raise body_error
+        assert caught.value is body_error
+        assert events == [*activation_events, "decorator exit", "product exit"]
+    assert events == [*activation_events, "decorator exit", "product exit", "configure exit"]
 
 
 def test_declaration_order_and_lookup_keys_survive_inspection_and_build():

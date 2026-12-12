@@ -14,6 +14,7 @@ from . import _legacy as legacy
 # Keep the module available for runtime type hints and resolve concrete step
 # types only when traversing a plan.
 from . import container as _container
+from ._activation import Activator
 from ._blueprint import (
     _Blueprint,
     _clone_registry,
@@ -235,7 +236,7 @@ class _RuntimeRegistration:
     id: str
     service_type: Any
     implementation: Any
-    activator_class: type[legacy.Activator]
+    activator_class: type[Activator]
     lifespan: legacy.Lifespan
 
 

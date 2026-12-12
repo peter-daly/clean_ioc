@@ -2,15 +2,13 @@
 
 from __future__ import annotations
 
-import inspect
 from dataclasses import dataclass, field
 from html import escape
 from typing import Any, Iterable, cast, get_args, get_origin
 
+from ._activation import _requires_async
 from ._legacy import (
     EMPTY,
-    AsyncFactoryActivator,
-    AsyncGeneratorActivator,
     CurrentGraph,
     Dependency,
     DependencyContext,
@@ -47,13 +45,6 @@ def _display_type(subject: Any) -> str:
 
 def _implementation_name(subject: Any) -> str:
     return _display_type(subject)
-
-
-def _requires_async(activator_class: type, implementation: Any) -> bool:
-    if activator_class in (AsyncFactoryActivator, AsyncGeneratorActivator):
-        return True
-    wrapped = getattr(implementation, "__wrapped__", None)
-    return wrapped is not None and (inspect.iscoroutinefunction(wrapped) or inspect.isasyncgenfunction(wrapped))
 
 
 @dataclass(frozen=True)

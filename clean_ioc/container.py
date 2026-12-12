@@ -44,6 +44,7 @@ from typing_extensions import Self as ExtensionsSelf
 from . import _legacy as legacy
 from . import _plans
 from . import registration_patterns as patterns
+from ._activation import Activator, _classify_factory
 from ._blueprint import (
     _Blueprint,
     _BoundaryBlueprint,
@@ -1399,18 +1400,6 @@ _SCOPE_CLEANUP_OWNER = _CleanupOwnerDescriptor(RuntimeOwnerKind.scope)
 
 
 @dataclass(frozen=True, slots=True)
-class _ActivationContext:
-    """Bind one immutable cleanup decision to one user-code activation."""
-
-    runtime: _RuntimeResolutionContext
-    cleanup_owner: _CleanupOwnerDescriptor
-
-    def add_finalizer(self, lifespan: legacy.Lifespan, finalizer: Callable[..., Any]) -> None:
-        del lifespan
-        self.runtime.add_finalizer(self.cleanup_owner, finalizer)
-
-
-@dataclass(frozen=True, slots=True)
 class _CompiledResolutionRequest:
     request: _ResolutionRequest
     step: _Step
@@ -2464,7 +2453,7 @@ class _PerCallStep(_Step):
 @dataclass(slots=True)
 class _CompiledPreConfiguration:
     definition: _PreConfigurationDefinition | _RuntimePreConfigurationDefinition
-    activator_class: type[legacy.Activator]
+    activator_class: type[Activator]
     dependencies: tuple[_CompiledDependency, ...]
     component: Component
     state: _PreConfigurationState
@@ -2494,8 +2483,8 @@ class _CompiledPreConfiguration:
             self.activator_class.activate(
                 self.definition.configuration_fn,
                 values,
-                cast(Any, _ActivationContext(context, self.cleanup_owner)),
-                legacy.Lifespan.singleton,
+                context,
+                self.cleanup_owner,
             )
         except Exception as error:
             if not self.definition.continue_on_failure:
@@ -2531,8 +2520,8 @@ class _CompiledPreConfiguration:
             await self.activator_class.activate_async(
                 self.definition.configuration_fn,
                 values,
-                cast(Any, _ActivationContext(context, self.cleanup_owner)),
-                legacy.Lifespan.singleton,
+                context,
+                self.cleanup_owner,
             )
         except Exception as error:
             if not self.definition.continue_on_failure:
@@ -2551,7 +2540,7 @@ class _CompiledPreConfiguration:
 class _DecoratorActivation:
     definition: _DecoratorDefinition | None
     implementation: type | Callable[..., Any]
-    activator_class: type[legacy.Activator]
+    activator_class: type[Activator]
     decorated_arg: str
     dependencies: dict[str, legacy.Dependency]
 
@@ -2781,7 +2770,7 @@ def _materialize_decorator(
     return _DecoratorActivation(
         definition=definition,
         implementation=implementation,
-        activator_class=legacy._RegistrationStore._get_activator_class(implementation),
+        activator_class=_classify_factory(implementation),
         decorated_arg=decorated_arg,
         dependencies=specialized_dependencies,
     )
@@ -2997,7 +2986,7 @@ def _materialize_generated_decorator(
         return _DecoratorActivation(
             definition,
             implementation,
-            legacy._RegistrationStore._get_activator_class(implementation),
+            _classify_factory(implementation),
             decorated_arg,
             specialized,
         )
@@ -3019,21 +3008,20 @@ class _CompiledDecorator:
     cleanup_owner: _CleanupOwnerDescriptor
     sync_supported: bool
 
-    def decorate(self, value: Any, context: _RuntimeResolutionContext, lifespan: legacy.Lifespan) -> Any:
+    def decorate(self, value: Any, context: _RuntimeResolutionContext) -> Any:
         dependencies = {dependency.name: dependency.step.resolve(context) for dependency in self.dependencies}
         dependencies[self.source.decorated_arg] = value
         return self.source.activator_class.activate(
             self.source.implementation,
             dependencies,
-            cast(Any, _ActivationContext(context, self.cleanup_owner)),
-            lifespan,
+            context,
+            self.cleanup_owner,
         )
 
     async def decorate_async(
         self,
         value: Any,
         context: _RuntimeResolutionContext,
-        lifespan: legacy.Lifespan,
     ) -> Any:
         dependencies = {
             dependency.name: await dependency.step.resolve_async(context) for dependency in self.dependencies
@@ -3042,8 +3030,8 @@ class _CompiledDecorator:
         return await self.source.activator_class.activate_async(
             self.source.implementation,
             dependencies,
-            cast(Any, _ActivationContext(context, self.cleanup_owner)),
-            lifespan,
+            context,
+            self.cleanup_owner,
         )
 
 
@@ -3070,11 +3058,11 @@ class _RegistrationStep(_Step):
         instance = self.registration.activator_class.activate(
             self.registration.implementation,
             values,
-            cast(Any, _ActivationContext(context, self.cleanup_owner)),
-            self.registration.lifespan,
+            context,
+            self.cleanup_owner,
         )
         for decorator in self.decorators:
-            instance = decorator.decorate(instance, context, self.registration.lifespan)
+            instance = decorator.decorate(instance, context)
         return instance
 
     async def _activate_async(self, context: _RuntimeResolutionContext) -> Any:
@@ -3088,11 +3076,11 @@ class _RegistrationStep(_Step):
         instance = await self.registration.activator_class.activate_async(
             self.registration.implementation,
             values,
-            cast(Any, _ActivationContext(context, self.cleanup_owner)),
-            self.registration.lifespan,
+            context,
+            self.cleanup_owner,
         )
         for decorator in self.decorators:
-            instance = await decorator.decorate_async(instance, context, self.registration.lifespan)
+            instance = await decorator.decorate_async(instance, context)
         return instance
 
     def resolve(self, context: _RuntimeResolutionContext) -> Any:
@@ -3152,7 +3140,7 @@ class _ProviderMapStep(_TransientRegistrationStep):
             self.key_indices, tuple(dependency.step.resolve(context) for dependency in self.dependencies)
         )
         for decorator in self.decorators:
-            instance = decorator.decorate(instance, context, self.registration.lifespan)
+            instance = decorator.decorate(instance, context)
         return instance
 
     async def _activate_async(self, context: _RuntimeResolutionContext) -> Any:
@@ -3162,7 +3150,7 @@ class _ProviderMapStep(_TransientRegistrationStep):
             self.key_indices, tuple(dependency.step.resolve(context) for dependency in self.dependencies)
         )
         for decorator in self.decorators:
-            instance = await decorator.decorate_async(instance, context, self.registration.lifespan)
+            instance = await decorator.decorate_async(instance, context)
         return instance
 
 
@@ -3275,12 +3263,12 @@ class _PerCallTargetRegistrationStep(_ScopedRegistrationStep):
         instance = self.registration.activator_class.activate(
             self.registration.implementation,
             values,
-            cast(Any, _ActivationContext(context, self.cleanup_owner)),
-            self.registration.lifespan,
+            context,
+            self.cleanup_owner,
         )
         captured.append(instance)
         for decorator in self.decorators:
-            instance = decorator.decorate(instance, context, self.registration.lifespan)
+            instance = decorator.decorate(instance, context)
             captured.append(instance)
         return instance
 
@@ -3296,12 +3284,12 @@ class _PerCallTargetRegistrationStep(_ScopedRegistrationStep):
         instance = await self.registration.activator_class.activate_async(
             self.registration.implementation,
             values,
-            cast(Any, _ActivationContext(context, self.cleanup_owner)),
-            self.registration.lifespan,
+            context,
+            self.cleanup_owner,
         )
         captured.append(instance)
         for decorator in self.decorators:
-            instance = await decorator.decorate_async(instance, context, self.registration.lifespan)
+            instance = await decorator.decorate_async(instance, context)
             captured.append(instance)
         return instance
 
@@ -3419,8 +3407,8 @@ class _ObservedRegistrationMixin:
                 instance = step.registration.activator_class.activate(
                     step.registration.implementation,
                     values,
-                    cast(Any, _ActivationContext(context, step.cleanup_owner)),
-                    step.registration.lifespan,
+                    context,
+                    step.cleanup_owner,
                 )
             finally:
                 _FINALIZER_PROFILE_KEY.reset(token)
@@ -3428,7 +3416,7 @@ class _ObservedRegistrationMixin:
             if isinstance(step, _PerCallTargetRegistrationStep):
                 cast(_PerCallResolutionContext, context).captured_targets.append(instance)
             for decorator in step.decorators:
-                instance = decorator.decorate(instance, context, step.registration.lifespan)
+                instance = decorator.decorate(instance, context)
                 if isinstance(step, _PerCallTargetRegistrationStep):
                     cast(_PerCallResolutionContext, context).captured_targets.append(instance)
             profiler._safe_record(key, "completed")
@@ -3461,8 +3449,8 @@ class _ObservedRegistrationMixin:
                 instance = await step.registration.activator_class.activate_async(
                     step.registration.implementation,
                     values,
-                    cast(Any, _ActivationContext(context, step.cleanup_owner)),
-                    step.registration.lifespan,
+                    context,
+                    step.cleanup_owner,
                 )
             finally:
                 _FINALIZER_PROFILE_KEY.reset(token)
@@ -3470,7 +3458,7 @@ class _ObservedRegistrationMixin:
             if isinstance(step, _PerCallTargetRegistrationStep):
                 cast(_PerCallResolutionContext, context).captured_targets.append(instance)
             for decorator in step.decorators:
-                instance = await decorator.decorate_async(instance, context, step.registration.lifespan)
+                instance = await decorator.decorate_async(instance, context)
                 if isinstance(step, _PerCallTargetRegistrationStep):
                     cast(_PerCallResolutionContext, context).captured_targets.append(instance)
             profiler._safe_record(key, "completed")
@@ -3747,13 +3735,6 @@ def _check_overlay_container_inputs(plan: _ExecutionPlan, parent: Scope | None) 
         )
 
 
-def _requires_async(activator_class: type, implementation: Any) -> bool:
-    if activator_class in (legacy.AsyncFactoryActivator, legacy.AsyncGeneratorActivator):
-        return True
-    wrapped = getattr(implementation, "__wrapped__", None)
-    return wrapped is not None and (inspect.iscoroutinefunction(wrapped) or inspect.isasyncgenfunction(wrapped))
-
-
 def _registration_activation(registration: legacy._Registration) -> ComponentActivation:
     if registration.is_instance:
         return ComponentActivation.instance
@@ -3766,13 +3747,6 @@ def _callable_activation(implementation: Any) -> ComponentActivation:
     return (
         ComponentActivation.constructor if constructor_type(implementation) is not None else ComponentActivation.factory
     )
-
-
-def _manages_cleanup(activator_class: type, implementation: Any) -> bool:
-    if activator_class in (legacy.GeneratorActivator, legacy.AsyncGeneratorActivator):
-        return True
-    wrapped = getattr(implementation, "__wrapped__", None)
-    return wrapped is not None and (inspect.isgeneratorfunction(wrapped) or inspect.isasyncgenfunction(wrapped))
 
 
 def _provider_request(annotation: Any) -> tuple[typing.Literal["sync", "async"], Any | None] | None:
@@ -5474,7 +5448,7 @@ class _ObservedContainer(_ObservedScopeMixin, Container):
 class _ObservedDecorator(_CompiledDecorator):
     __slots__ = ("_profile_key",)
 
-    def decorate(self, value: Any, context: _RuntimeResolutionContext, lifespan: legacy.Lifespan) -> Any:
+    def decorate(self, value: Any, context: _RuntimeResolutionContext) -> Any:
         profiler = context.scope._profiler
         key = _profile_key(self)
         profiler._safe_record(key, "attempts")
@@ -5489,8 +5463,8 @@ class _ObservedDecorator(_CompiledDecorator):
                 result = self.source.activator_class.activate(
                     self.source.implementation,
                     dependencies,
-                    cast(Any, _ActivationContext(context, self.cleanup_owner)),
-                    lifespan,
+                    context,
+                    self.cleanup_owner,
                 )
             finally:
                 _FINALIZER_PROFILE_KEY.reset(token)
@@ -5501,7 +5475,7 @@ class _ObservedDecorator(_CompiledDecorator):
             profiler._safe_record(key, "cancelled" if isinstance(error, asyncio.CancelledError) else "failed")
             raise
 
-    async def decorate_async(self, value: Any, context: _RuntimeResolutionContext, lifespan: legacy.Lifespan) -> Any:
+    async def decorate_async(self, value: Any, context: _RuntimeResolutionContext) -> Any:
         profiler = context.scope._profiler
         key = _profile_key(self)
         profiler._safe_record(key, "attempts")
@@ -5516,8 +5490,8 @@ class _ObservedDecorator(_CompiledDecorator):
                 result = await self.source.activator_class.activate_async(
                     self.source.implementation,
                     dependencies,
-                    cast(Any, _ActivationContext(context, self.cleanup_owner)),
-                    lifespan,
+                    context,
+                    self.cleanup_owner,
                 )
             finally:
                 _FINALIZER_PROFILE_KEY.reset(token)
@@ -5579,8 +5553,8 @@ class _ObservedPreConfiguration(_CompiledPreConfiguration):
             self.activator_class.activate(
                 self.definition.configuration_fn,
                 values,
-                cast(Any, _ActivationContext(context, self.cleanup_owner)),
-                legacy.Lifespan.singleton,
+                context,
+                self.cleanup_owner,
             )
         except Exception as error:
             profiler._safe_record(key, "failed")
@@ -5638,8 +5612,8 @@ class _ObservedPreConfiguration(_CompiledPreConfiguration):
             await self.activator_class.activate_async(
                 self.definition.configuration_fn,
                 values,
-                cast(Any, _ActivationContext(context, self.cleanup_owner)),
-                legacy.Lifespan.singleton,
+                context,
+                self.cleanup_owner,
             )
         except Exception as error:
             profiler._safe_record(key, "failed")

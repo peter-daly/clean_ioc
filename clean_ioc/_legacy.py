@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import abc
 import asyncio
 import concurrent.futures
 import contextvars
@@ -13,7 +12,7 @@ import threading
 import types
 from collections import defaultdict, deque
 from collections.abc import Callable, Collection, Iterable, MutableSequence, Sequence
-from contextlib import _AsyncGeneratorContextManager, _GeneratorContextManager, contextmanager
+from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import IntEnum
 from typing import (
@@ -47,6 +46,7 @@ from clean_ioc.generic_utils import constructor_type, map_type_vars_to_parent, r
 from clean_ioc.type_aliases import is_type_alias
 from clean_ioc.utils import send_deprecation_warning, singleton
 
+from ._activation import Activator, FactoryActivator, _classify_factory
 from ._legacy_configuration import (
     EMPTY,
     UNKNOWN,
@@ -807,150 +807,6 @@ class Dependency:
             return await reg.build_async(context, dependency_node)
 
 
-class Activator(abc.ABC):
-    @classmethod
-    @abc.abstractmethod
-    def activate(
-        cls, factory: Callable, resolved_dependencies: dict[str, Any], context: _ResolvingContext, lifespan: Lifespan
-    ) -> Any: ...
-
-    @classmethod
-    @abc.abstractmethod
-    def activate_async(
-        cls, factory: Callable, resolved_dependencies: dict[str, Any], context: _ResolvingContext, lifespan: Lifespan
-    ) -> Any: ...
-
-
-class FactoryActivator(Activator):
-    @classmethod
-    def _contextmanager_finalizer(cls, cm: _GeneratorContextManager):
-        def inner():
-            cm.__exit__(None, None, None)
-
-        return inner
-
-    @classmethod
-    def _asynccontextmanager_finalizer(cls, cm: _AsyncGeneratorContextManager):
-        async def inner():
-            await cm.__aexit__(None, None, None)
-
-        return inner
-
-    @classmethod
-    def activate(
-        cls, factory: Callable, resolved_dependencies: dict[str, Any], context: _ResolvingContext, lifespan: Lifespan
-    ):
-        instance = factory(**resolved_dependencies)
-
-        if isinstance(instance, _GeneratorContextManager):
-            context.add_finalizer(lifespan, cls._contextmanager_finalizer(instance))
-            return instance.__enter__()
-
-        return instance
-
-    @classmethod
-    async def activate_async(
-        cls, factory: Callable, resolved_dependencies: dict[str, Any], context: _ResolvingContext, lifespan: Lifespan
-    ):
-        instance = cls.activate(factory, resolved_dependencies, context, lifespan)
-
-        if isinstance(instance, _AsyncGeneratorContextManager):
-            context.add_finalizer(lifespan, cls._asynccontextmanager_finalizer(instance))
-            return await instance.__aenter__()
-
-        return instance
-
-
-class GeneratorActivator(Activator):
-    @classmethod
-    def _generator_close(cls, generator: types.GeneratorType):
-        def inner():
-            try:
-                next(generator)
-                generator.close()
-            except StopIteration:
-                pass
-
-        return inner
-
-    @classmethod
-    def activate(
-        cls,
-        factory: Callable,
-        resolved_dependencies: dict[str, Any],
-        context: _ResolvingContext,
-        lifespan: Lifespan,
-    ):
-        generator = factory(**resolved_dependencies)
-        instance = next(generator)
-        context.add_finalizer(lifespan, cls._generator_close(generator))
-        return instance
-
-    @classmethod
-    async def activate_async(
-        cls, factory: Callable, resolved_dependencies: dict[str, Any], context: _ResolvingContext, lifespan: Lifespan
-    ):
-        return cls.activate(factory, resolved_dependencies, context, lifespan)
-
-
-class AsyncFactoryActivator(Activator):
-    @classmethod
-    def activate(
-        cls,
-        factory: Callable,
-        resolved_dependencies: dict[str, Any],
-        context: _ResolvingContext,
-        lifespan: Lifespan,
-    ):
-        raise Exception("Only async allowed")
-
-    @classmethod
-    async def activate_async(
-        cls,
-        factory: Callable,
-        resolved_dependencies: dict[str, Any],
-        context: _ResolvingContext,
-        lifespan: Lifespan,
-    ):
-        return await factory(**resolved_dependencies)
-
-
-class AsyncGeneratorActivator(Activator):
-    @classmethod
-    def _generator_close(cls, generator: types.AsyncGeneratorType):
-        async def inner():
-            try:
-                await anext(generator)
-                await generator.aclose()
-            except StopAsyncIteration:
-                pass
-
-        return inner
-
-    @classmethod
-    def activate(
-        cls,
-        factory: Callable,
-        resolved_dependencies: dict[str, Any],
-        context: _ResolvingContext,
-        lifespan: Lifespan,
-    ):
-        raise Exception("Only async allowed")
-
-    @classmethod
-    async def activate_async(
-        cls,
-        factory: Callable,
-        resolved_dependencies: dict[str, Any],
-        context: _ResolvingContext,
-        lifespan: Lifespan,
-    ):
-        generator = factory(**resolved_dependencies)
-        instance = await anext(generator)
-        context.add_finalizer(lifespan, cls._generator_close(generator))
-        return instance
-
-
 class PreConfiguration:
     __slots__ = (
         "activator_class",
@@ -1065,7 +921,7 @@ class Decorator:
             resolved_dependencies[self.decorated_arg] = instance
 
             return self.activator_class.activate(
-                self.decorator_type, resolved_dependencies, context, lifespan=registration.lifespan
+                self.decorator_type, resolved_dependencies, context, registration.lifespan
             )
 
     async def decorate_async(
@@ -1076,7 +932,7 @@ class Decorator:
             resolved_dependencies[self.decorated_arg] = instance
 
             return await self.activator_class.activate_async(
-                self.decorator_type, resolved_dependencies, context, lifespan=registration.lifespan
+                self.decorator_type, resolved_dependencies, context, registration.lifespan
             )
 
 
@@ -1232,7 +1088,7 @@ class _Registration(Registration):
 
         resolved_dependencies = _resolve_dependencies(self.dependencies, context, new_instance_node)
         built_instance = self.activator_class.activate(
-            self.implementation, resolved_dependencies, context, lifespan=self.lifespan
+            self.implementation, resolved_dependencies, context, self.lifespan
         )
         new_instance_node.set_instance(built_instance)
 
@@ -1267,7 +1123,7 @@ class _Registration(Registration):
 
         resolved_dependencies = await _resolve_dependencies_async(self.dependencies, context, new_instance_node)
         built_instance = await self.activator_class.activate_async(
-            self.implementation, resolved_dependencies, context, lifespan=self.lifespan
+            self.implementation, resolved_dependencies, context, self.lifespan
         )
         new_instance_node.set_instance(built_instance)
 
@@ -1507,16 +1363,6 @@ class _RegistrationStore:
         self._registrations[service_type].appendleft(registration)
         return registration
 
-    @classmethod
-    def _get_activator_class(cls, creator_function: Callable) -> type[Activator]:
-        if inspect.iscoroutinefunction(creator_function):
-            return AsyncFactoryActivator
-        if inspect.isasyncgenfunction(creator_function):
-            return AsyncGeneratorActivator
-        if inspect.isgeneratorfunction(creator_function):
-            return GeneratorActivator
-        return FactoryActivator
-
     def register_factory(
         self,
         *,
@@ -1529,7 +1375,7 @@ class _RegistrationStore:
         parent_node_filter: NodeFilter,
     ) -> _Registration:
         registration = _Registration(
-            activator_class=self._get_activator_class(factory),
+            activator_class=_classify_factory(factory),
             service_type=service_type,
             implementation=factory,
             lifespan=lifespan,
@@ -1594,7 +1440,7 @@ class _Registry(_RegistrationStore):
             service_type=service_type,
             decorator_type=decorator_type,
             registration_filter=registration_filter,
-            activator_class=self._get_activator_class(decorator_type),
+            activator_class=_classify_factory(decorator_type),
             decorator_node_filter=decorator_node_filter,
             decorated_arg=decorated_arg,
             sub_dependencies=dependency_config_to_subdependencies(dependency_config),
@@ -1613,7 +1459,7 @@ class _Registry(_RegistrationStore):
     ):
         pre_configuration = PreConfiguration(
             pre_configuration=configuration_function,
-            activator_class=self._get_activator_class(configuration_function),
+            activator_class=_classify_factory(configuration_function),
             registration_filter=registration_filter,
             sub_dependencies=dependency_config_to_subdependencies(dependency_config),
             continue_on_failure=continue_on_failure,

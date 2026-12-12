@@ -24,6 +24,7 @@ from . import _legacy as legacy
 # also use these bindings so evidence probes can wrap them through container.
 from . import container as _container
 from . import registration_patterns as patterns
+from ._activation import _classify_factory
 from ._blueprint import (
     _Blueprint,
     _BoundaryBlueprint,
@@ -173,7 +174,7 @@ def _normalize_layer_aliases(layer: _Layer) -> _Layer:
                 if canonical_implementation is not registration.implementation:
                     settings = {name: dependency.settings for name, dependency in registration.dependencies.items()}
                     registration.implementation = canonical_implementation
-                    registration.activator_class = registry._get_activator_class(canonical_implementation)
+                    registration.activator_class = _classify_factory(canonical_implementation)
                     registration.dependencies = legacy._set_up_dependencies(canonical_implementation, settings)
                 registration.service_type = canonical_service
                 registration._generic_mapping = None

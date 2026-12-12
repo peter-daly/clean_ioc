@@ -28,6 +28,7 @@ from . import _plans
 # by compilation guards and evidence probes.
 from . import container as _container
 from . import registration_patterns as patterns
+from ._activation import _classify_factory, _manages_cleanup, _requires_async
 from ._blueprint import (
     _Blueprint,
     _BoundaryBlueprint,
@@ -121,7 +122,6 @@ from .container import (
     _managed_async_cleanup,
     _managed_target_step,
     _ManagedProviderStep,
-    _manages_cleanup,
     _materialize_decorator,
     _materialize_generated_decorator,
     _missing_activation_factory,
@@ -137,7 +137,6 @@ from .container import (
     _ProviderStep,
     _registration_activation,
     _RegistrationStep,
-    _requires_async,
     _ResolutionRequest,
     _runtime_type_key,
     _safe_error_message,
@@ -5212,7 +5211,7 @@ class _Compiler:
                     code="invalid-pre-configuration",
                     path=self._current_path(definition.configuration_fn),
                 ) from error
-            activator_class = legacy._RegistrationStore._get_activator_class(definition.configuration_fn)
+            activator_class = _classify_factory(definition.configuration_fn)
             component, _ = self._draft(
                 component_id=definition.id,
                 service_type=definition.service_types[0],
