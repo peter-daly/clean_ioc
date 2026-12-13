@@ -5109,13 +5109,15 @@ class Scope(_RuntimeOwner):
             return self.parent._find_scoped(component_id)
         return False, None
 
-    def new_scope(self) -> Scope:
+    def new_scope(self, *, inherit_scoped: bool = True) -> Scope:
+        """Create a child scope, optionally isolating its scoped cache from ancestors."""
         self._ensure_open()
         return Scope(
             self._plan,
             container=self.container,
             parent=self,
             owners=self._owners,
+            inherit_scoped=inherit_scoped,
         )
 
     def __enter__(self) -> Scope:
@@ -5149,15 +5151,6 @@ class Container(Scope):
         self._scoped = {}
         self._provisions = {}
         self._resolution_started = False
-
-    def new_scope(self) -> Scope:
-        self._ensure_open()
-        return Scope(
-            self._plan,
-            container=self,
-            parent=self,
-            owners=self._owners,
-        )
 
 
 class _ObservedProvider(_FrozenProvider):
@@ -5309,10 +5302,12 @@ class _ObservedScopeMixin:
 
         return cast(TService, await _observed_call_async(self._profiler, key, call))
 
-    def new_scope(self) -> Scope:
+    def new_scope(self, *, inherit_scoped: bool = True) -> Scope:
         scope = cast(Scope, self)
         scope._ensure_open()
-        child = _ObservedScope(scope._plan, container=scope.container, parent=scope, owners=scope._owners)
+        child = _ObservedScope(
+            scope._plan, container=scope.container, parent=scope, owners=scope._owners, inherit_scoped=inherit_scoped
+        )
         child._install_observation(self._profiler, self._profile_fingerprint, self._request_labels, self._profile_paths)
         return child
 

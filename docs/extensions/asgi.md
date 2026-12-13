@@ -6,7 +6,7 @@ FastAPI, Starlette, or an ASGI server package.
 It has two responsibilities:
 
 - enter and close the root runtime around the application's ASGI lifespan;
-- create and close one ordinary child scope around each complete HTTP request or WebSocket connection.
+- create and close a child scope with a fresh scoped cache around each complete HTTP request or WebSocket connection.
 
 Routing, request parsing, response serialization, and health-check policy remain application concerns.
 
@@ -47,6 +47,17 @@ app = CleanIocMiddleware(application, root_scope=container)
 
 Run the wrapped callable with a lifespan-capable ASGI server. Application singletons remain alive until lifespan
 shutdown. Scoped resources remain alive until the complete response stream or WebSocket application returns.
+
+If startup resolves a scoped registration, the first resolution in each operation creates its own instance.
+Ordinary nested scopes within the operation can reuse that instance. Singletons retain their original owners,
+including those registered by a [scope overlay](../scopes.md), and explicitly supplied slot values retain their
+identity. To share a resource across operations, register it as a container-owned singleton when its dependencies
+support that lifetime, or provide a caller-owned instance through a [declared container slot](../slots.md).
+
+The application call and scope exit run inline in the caller's task. A `ContextVar` assignment made by the
+application or an inline `send` or `receive` callback is visible to the caller after delegation. Scope exit uses
+ordinary async-scope cleanup on return, error, or cancellation. Cancellation during an awaited finalizer can
+interrupt it.
 
 ASGI scope types other than `lifespan`, `http`, and `websocket` pass through unchanged.
 

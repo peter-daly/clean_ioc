@@ -5,7 +5,7 @@ description: Use Clean IoC 2 with FastAPI to build an application runtime, insta
 
 # Use Clean IoC with FastAPI
 
-Build one immutable application runtime and install it on the FastAPI application. The integration owns application cleanup and creates one ordinary scope per HTTP request or WebSocket connection.
+Build one immutable application runtime and install it on the FastAPI application. The integration owns application cleanup and gives each HTTP request or WebSocket connection a fresh scoped cache, even when startup already resolved the same scoped service.
 
 ```python
 from fastapi import FastAPI
@@ -69,6 +69,6 @@ The filter selects among compiled roots and does not inspect runtime instances.
 
 Use `TestClient` as a context manager. Verify scoped sharing within one request, separation between requests, singleton reuse, late-value visibility, and request/application cleanup.
 
-When test composition differs, retain declarations separately with `builder.retain_composition()` before build, or use `analysis.composition`. Create `ScopeBuilder(parent, composition=handle)`, register overrides, then build its runtime and install that scope on a separate test application. Keep the matching parent alive. Ordinary per-request scopes need no composition handle and never compile. The external handle retains declaration memory and has no close lifecycle.
+When test composition differs, retain declarations separately with `builder.retain_composition()` before build, or use `analysis.composition`. Create `ScopeBuilder(parent, composition=handle)`, register overrides, then build its runtime and install that scope on a separate test application. Keep the matching parent alive. Request scopes reuse the compiled plan without a composition handle. The external handle retains declaration memory and has no close lifecycle.
 
 Never construct `Container()` directly, rebuild a container per endpoint, or compile an overlay per ordinary request.

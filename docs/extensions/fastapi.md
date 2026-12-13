@@ -80,9 +80,9 @@ async def endpoint(service: Service = Resolve(Service)):
     return {"repository": type(service.repository).__name__}
 ```
 
-`install_fastapi` owns the container for the application lifespan and an ordinary child scope for the full ASGI
-operation. Its lifecycle behavior is provided by the dependency-free
-[ASGI extension](asgi.md); FastAPI adds route dependency resolution, framework request values, and startup validation.
+`install_fastapi` owns the container for the application lifespan and creates a child scope for the full ASGI
+operation. The dependency-free [ASGI extension](asgi.md) provides the lifecycle behavior. FastAPI adds route
+dependency resolution, framework request values, and startup validation.
 
 ## Deep application dependency chains
 
@@ -169,6 +169,15 @@ install_fastapi(app, container)
 ```
 
 `install_fastapi` is the only lifecycle integration. It keeps request, streaming-response, WebSocket, background-work, and cleanup ownership inside one ASGI boundary.
+
+Each HTTP request and WebSocket connection starts with a fresh scoped cache, even when the custom lifespan
+resolved a scoped service during startup. For example, register a shared HTTP transport as a container-owned
+singleton when its dependencies support that lifetime, and keep the client and its request metadata scoped.
+To share an instance that your application creates and closes, provide it through a
+[declared container slot](../slots.md).
+
+The middleware runs the application and scope exit inline with ordinary async-scope cleanup.
+Cancellation during an awaited finalizer can interrupt it. See the [ASGI lifecycle behavior](asgi.md#wrap-an-application).
 
 ## Lifespans and application singletons
 
@@ -368,7 +377,7 @@ with builder.build() as test_parent:
 ```
 
 The installed application owns and closes the overlay. For request-specific values, use the slots installed by
-`FastAPIBundle`. Ordinary request scopes reuse the existing plan; an overlay compiles a new plan.
+`FastAPIBundle`. Each request reuses the overlay's compiled plan and singletons with a fresh scoped cache.
 
 ## Complete example
 

@@ -20,7 +20,15 @@ with container.new_scope() as scope:
     assert first is second
 ```
 
-`new_scope()` never recompiles. Nested scopes inherit parent scoped and singleton values.
+`new_scope()` reuses the compiled plan and inherits scoped instances already resolved by its ancestors by default.
+Use `new_scope(inherit_scoped=False)` to start a fresh scoped cache. The child still shares singleton owners
+and explicitly supplied slot values. Calling ordinary `new_scope()` on that child lets its nested scopes reuse
+its scoped instances.
+
+The [ASGI middleware](extensions/asgi.md) uses a fresh scoped cache for every HTTP request and WebSocket connection,
+even when startup resolved the same registration. To share a resource across operations, register it as a
+container-owned singleton when its dependencies support that lifetime, or provide a caller-owned instance through a
+[declared container slot](slots.md).
 
 ## One scope per method call
 
@@ -175,6 +183,9 @@ async with container.new_scope() as scope:
 Use async context management whenever a plan may contain async generators or async context managers.
 
 Generator factories and context managers belong to the same owner as the cached value. Scoped cleanup runs when the scope exits; root singleton cleanup runs when the container exits.
+
+ASGI operation scopes use the same inline async-scope cleanup. Cancellation during an awaited finalizer can
+interrupt it.
 
 ## Declared scope slots
 

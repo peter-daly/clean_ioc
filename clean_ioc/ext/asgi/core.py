@@ -60,7 +60,7 @@ class CleanIocMiddleware:
         # Imported lazily to keep the protocol types and bundle definitions acyclic.
         from .dependencies import ResponseHeaderWriter
 
-        async with self.root_scope.new_scope() as operation_scope:
+        async with self.root_scope.new_scope(inherit_scoped=False) as operation_scope:
             scope[_SCOPE_KEY] = operation_scope
             operation_send = send
             if operation_scope.has_scope_slot(ResponseHeaderWriter):
