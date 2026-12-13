@@ -336,8 +336,8 @@ Generator factories, context managers, and their async equivalents are finalized
 
 ## ASGI integration
 
-The dependency-free ASGI extension owns the container for the application lifespan and one ordinary child scope for
-each complete HTTP request or WebSocket connection:
+The dependency-free ASGI extension owns the container for the application lifespan and creates a child scope with a
+fresh scoped cache for each complete HTTP request or WebSocket connection:
 
 ```python
 from clean_ioc.ext.asgi import CleanIocMiddleware, get_scope
@@ -393,9 +393,9 @@ application graph from ordinary constructor annotations and keeps only `Resolve(
 | Shared value within one resolution | `lifespan="per_resolution"` |
 | Invalid component or lifespan graph | `ContainerBuildError` before activation |
 
-The integration creates an ordinary child scope for each complete HTTP request or WebSocket connection. Streaming
-responses, background work, and cleanup remain inside that boundary. FastAPI route selections are checked against the
-compiled container during application startup.
+Each HTTP request or WebSocket connection gets a fresh scoped cache, even when startup resolved the same scoped
+service. Streaming responses, background work, and cleanup remain inside the operation scope. FastAPI checks route
+selections against the compiled container during application startup.
 
 ## Composition features
 

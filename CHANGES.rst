@@ -2,6 +2,23 @@ Unreleased
 ----------
 
 
+2.2.1
+-----
+
+    Each ASGI HTTP request and WebSocket connection now has a fresh scoped
+    cache, even when FastAPI startup resolved the same registration. To share
+    a resource across operations, register it as a container-owned singleton
+    when its dependencies support that lifetime, or provide a caller-owned
+    instance through a declared container slot.
+
+    Use ``new_scope(inherit_scoped=False)`` to start a fresh scoped cache
+    under the same compiled plan. Ordinary ``new_scope()`` still inherits
+    scoped instances. Singleton owners and supplied slot values are shared.
+
+    ASGI application calls and scope exit run inline with ordinary async
+    scope cleanup. Cancellation during an awaited finalizer can interrupt it.
+
+
 2.2.0
 -----
 
