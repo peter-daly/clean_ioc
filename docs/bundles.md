@@ -111,3 +111,50 @@ builder.apply_bundle(bundle)
 builder.patch_component(Service, bundle.component_id, lifespan="singleton")
 container = builder.build()
 ```
+
+## Sharing a registration across bundles
+
+When two bundles share a fallback, keep the ID returned by `register_fallback()` and
+pass it to the contributing bundle. Use `add_tags` on the same builder before compilation.
+Consumers and decorators that already select the ID keep their binding.
+
+```python
+import clean_ioc.component_filters as cf
+from clean_ioc import ContainerBuilder, Tag
+
+
+class ReplyContext:
+    pass
+
+
+builder = ContainerBuilder()
+context_id = builder.register_fallback(
+    ReplyContext, lifespan="scoped", tags=[Tag("source", "orders")]
+)
+builder.patch_component(
+    ReplyContext, context_id, add_tags=[Tag("source", "billing")]
+)
+
+with builder.build() as container, container.new_scope() as scope:
+    orders = scope.resolve(ReplyContext, filter=cf.has_tag("source", "orders"))
+    billing = scope.resolve(ReplyContext, filter=cf.has_tag("source", "billing"))
+    assert orders is billing is scope.resolve(ReplyContext, filter=cf.with_id(context_id))
+    assert scope.resolve(list[ReplyContext]) == [orders]
+```
+
+Initial registration and `add_tags` keep the first occurrence of each exact `(name, value)`
+pair in order. Repeating the billing contribution above has no effect. `Tag("source")`
+equals `Tag("source", None)`, while `Tag("source", "")` is distinct. Both operations accept
+generators.
+
+Choose one tag argument per `patch_component()` call.
+
+| Argument | Effect on the example before compilation |
+| --- | --- |
+| `add_tags=[Tag("region", "eu")]` | Keeps both sources and appends the region. |
+| `tags=[Tag("region", "eu")]` | Merges all tags by name, keeping only the last source (`billing`) and adding the region. |
+| `add_tags=[]` | Leaves both sources intact. |
+| `tags=[]` | Merges by name, keeping only `billing`. |
+
+Passing both arguments with non-`None` values raises `ValueError`, even for empty iterables.
+Tag changes follow the same [boundary visibility rules](boundaries.md) as other patches.

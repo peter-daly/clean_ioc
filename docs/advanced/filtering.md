@@ -34,6 +34,12 @@ assert container.resolve(str, filter=cf.with_name("dev")) == "development"
 assert container.resolve(str, filter=cf.has_tag("env", "prod")) == "production"
 ```
 
+One registration can have several values for the same tag name. For example,
+`cf.has_tag("source", "orders") & cf.has_tag("source", "billing")` requires both values
+on the same component. `cf.has_tag("source")` matches any value for that name, as does
+`cf.has_tag("source", None)`. See [sharing a registration across bundles](../bundles.md#sharing-a-registration-across-bundles)
+to add values before compilation.
+
 Omitting `filter` selects unnamed components. An explicit filter **replaces** that default; it is not ANDed with
 an unnamed restriction. Thus `resolve(str, filter=cf.with_name("dev"))` can select the named registration above.
 

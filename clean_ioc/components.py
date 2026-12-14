@@ -1090,6 +1090,7 @@ class ComponentBuilder(Protocol):
         lifespan: LifespanPolicy | None = None,
         scope: ScopePolicy | object = ...,
         tags: Iterable[Tag] | None = None,
+        add_tags: Iterable[Tag] | None = None,
         parent_precedence: int | None = None,
         prefer: ComponentPreference | None | _Undefined = Undefined,
     ) -> None: ...

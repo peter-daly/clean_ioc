@@ -191,7 +191,7 @@ wheels = [
 
 [[package]]
 name = "clean-ioc"
-version = "2.2.1"
+version = "2.3.0"
 source = { editable = "." }
 dependencies = [
     { name = "funcie" },

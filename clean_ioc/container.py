@@ -6857,10 +6857,14 @@ class _BuilderBase:
         lifespan: LifespanPolicy | None = None,
         scope: ScopePolicy | object = _SCOPE_UNSET,
         tags: Iterable[Tag] | None = None,
+        add_tags: Iterable[Tag] | None = None,
         parent_precedence: int | None = None,
         prefer: ComponentPreference | None | _Undefined = Undefined,
     ) -> None:
+        """Update a local registration by ID, merging tags by name or adding distinct pairs."""
         self._assert_mutable()
+        if tags is not None and add_tags is not None:
+            raise ValueError("tags and add_tags cannot both be supplied")
         if parent_precedence is not None:
             _validate_parent_precedence(parent_precedence)
         if prefer is not Undefined:
@@ -6883,14 +6887,15 @@ class _BuilderBase:
         if new_scope != "current" and component_id in self._provider_maps:
             raise ValueError(f"Provider-map registrations cannot use scope={new_scope!r}")
         dependency_config = None if arguments is None else _arguments_to_dependency_config(arguments, allow_remove=True)
+        patched = False
         try:
             registration = self._registration_store.find_declaration(service_type, component_id)
-            if registration is not None:
+            if registration is not None and add_tags is None:
                 registration.patch(dependency_config=dependency_config, lifespan=effective_lifespan, tags=tags)
+                patched = True
         except KeyError:
             # Preserve the alias lookup and retry after a KeyError from the exact-key path.
             registration = None
-        patched = registration is not None
         if registration is None:
             key = next(
                 (
@@ -6958,7 +6963,10 @@ class _BuilderBase:
                     )
             raise KeyError(f"No component found for {service_type} with ID {component_id}")
         if not patched:
-            registration.patch(dependency_config=dependency_config, lifespan=effective_lifespan, tags=tags)
+            # Additive iteration errors propagate without entering the legacy KeyError retry.
+            registration.patch(
+                dependency_config=dependency_config, lifespan=effective_lifespan, tags=tags, add_tags=add_tags
+            )
         self._registration_policies[component_id] = (new_lifespan, new_scope)
         if parent_precedence is not None:
             self._registration_parent_precedence[component_id] = parent_precedence
@@ -7382,7 +7390,7 @@ class _BuilderBase:
                 scope_policy=scope,
                 subclass_type_filter=subclass_type_filter,
                 name=name,
-                tags=tuple(tags or ()),
+                tags=tuple(tags) if tags is not None else (),
                 when=when,
                 parent_precedence=parent_precedence,
                 prefer=prefer,
