@@ -545,12 +545,12 @@ def validate_first_example(filename: str) -> None:
     exec(compile(snippets[0], f"{guide} example 1", "exec"), {"__name__": "__main__"})  # noqa: S102
 
 
-def validate_factory_return_annotation_guide() -> None:
-    guide = Path(__file__).resolve().parents[1] / "docs" / "factories.md"
-    section = guide.read_text().split("## Factory return annotations\n", 1)[1].split("\n## ", 1)[0]
+def validate_guide_section(filename: str, heading: str) -> None:
+    guide = Path(__file__).resolve().parents[1] / "docs" / filename
+    section = guide.read_text().split(f"## {heading}\n", 1)[1].split("\n## ", 1)[0]
     snippets = re.findall(r"```python\n(.*?)\n```", section, flags=re.DOTALL)
     assert len(snippets) == 1  # noqa: S101
-    exec(compile(snippets[0], f"{guide} return annotations", "exec"), {"__name__": "__main__"})  # noqa: S102
+    exec(compile(snippets[0], f"{guide} {heading}", "exec"), {"__name__": "__main__"})  # noqa: S102
 
 
 def validate_sarif_guide() -> None:
@@ -630,7 +630,9 @@ def main() -> None:
     validate_registration_template_guide()
     validate_first_example("policies.md")
     validate_first_example("pre-configurations.md")
-    validate_factory_return_annotation_guide()
+    validate_guide_section("factories.md", "Factory return annotations")
+    validate_guide_section("bundles.md", "Sharing a registration across bundles")
+    validate_guide_section("lifespans.md", "Supplied instances")
     validate_sarif_guide()
     validate_graph_change_policy_guide()
     validate_build_matrix_guide()

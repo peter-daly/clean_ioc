@@ -226,6 +226,7 @@ including 83 slot cases. Initial matrix/cost evidence stays historical; the
 | 21 | [Test activation coverage](21-test-activation-coverage.md) — deferred; slice of 08 | P2 | 12 exact runtime observations and matching full graph catalog |
 | 22 | [Detailed activation tracing](22-detailed-activation-tracing.md) — deferred; slice of 08 | P2 | Existing observed plans, full graph catalog, and resource ownership proof |
 | 23 | [Unified container and scoped slots](23-unified-slots.md) — implemented and independently reviewed; APPROVE / KEEP | Unprioritized | Existing scoped provisions and contextual compilation; independent of pre-compilation |
+| 24 | [Additive component tags and instance lifespans](24-additive-tags-and-instance-lifespans.md) — implemented and independently reviewed | Unprioritized | Existing component patching and supplied-instance policies |
 
 ## Recommended implementation sequence
 

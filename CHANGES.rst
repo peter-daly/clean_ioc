@@ -2,6 +2,25 @@ Unreleased
 ----------
 
 
+2.3.0
+-----
+
+    Add ``patch_component(..., add_tags=...)`` to append tags to a registration
+    without changing its ID. Registration and additive patches keep the first
+    occurrence of each name-value pair. The existing ``tags`` patch still
+    merges by name. Passing values other than ``None`` for both arguments
+    raises ``ValueError``.
+
+    Registrations with repeated identical tags now expose one copy. This can
+    change graph fingerprints. Boundary exposures that previously differed
+    only in duplicate counts need distinct names or tag values to avoid
+    ``boundary-expose-ambiguous``.
+
+    Fix ``patch_component()`` changing a supplied instance's lifespan on a
+    metadata update. Explicit lifespan patches now follow the same rule as
+    registration. A supplied instance is scoped unless declared singleton.
+
+
 2.2.1
 -----
 

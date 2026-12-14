@@ -4,10 +4,11 @@
 from clean_ioc import ContainerBuilder
 ```
 
-The `lifespan=` argument accepts `"auto"`, `"transient"`, `"per_resolution"`, `"scoped"`, or `"singleton"`. `"auto"`
-is the declaration default: it means `"per_resolution"` with `scope="current"` and `"scoped"` with
-`scope="per_call"` or `scope="task_per_call"`. Compiled components always show a concrete lifespan. The exported `Lifespan` alias names the four
-concrete lifespans; `LifespanPolicy` and `ScopePolicy` name the registration choices.
+The `lifespan=` argument accepts `"auto"`, `"transient"`, `"per_resolution"`, `"scoped"`, or `"singleton"`.
+For constructors and factories, the default `"auto"` means `"per_resolution"` with `scope="current"` and
+`"scoped"` with `scope="per_call"` or `scope="task_per_call"`. [Supplied instances](#supplied-instances)
+have their own rule. Compiled components always show a concrete lifespan. The exported `Lifespan` alias
+names the four concrete lifespans. `LifespanPolicy` and `ScopePolicy` name the registration choices.
 
 ## `transient`
 
@@ -80,6 +81,34 @@ assert container.resolve(A) is container.new_scope().resolve(A)
 
 A singleton registered on `ScopeBuilder` instead belongs to the built overlay scope and its descendants.
 
+## Supplied instances
+
+When you register an object with `instance=`, you retain ownership of the object and its cleanup.
+Its effective lifespan is `"singleton"` if you explicitly request it and `"scoped"` for every other
+valid declaration, including `"auto"`, `"transient"` and `"per_resolution"`.
+
+`patch_component()` applies the same rule after validating the combined lifespan and scope.
+Changing only the tags leaves the effective lifespan intact.
+
+```python
+import clean_ioc.component_filters as cf
+from clean_ioc import ContainerBuilder, Tag
+
+
+class Settings:
+    pass
+
+
+settings = Settings()
+builder = ContainerBuilder()
+settings_id = builder.register(Settings, instance=settings)
+builder.patch_component(Settings, settings_id, tags=[Tag("configured")])
+
+assert builder.get_component_ids(Settings, filter=cf.has_lifespan("scoped")) == [settings_id]
+with builder.build() as container:
+    assert container.resolve(Settings) is settings
+```
+
 ## Captive dependencies
 
 `per_resolution` is resolution-local state. A scoped or singleton component cannot retain it because the cached owner would carry that instance into later top-level resolves. `verify()` reports both direct and transitive captures as policy findings:
@@ -93,7 +122,9 @@ scoped -> transient -> per_resolution       invalid
 
 A plain transient dependency remains valid beneath a scoped or singleton owner. A transient does not, however, hide an invalid lifespan deeper in its dependency tree.
 
-Verification also reports a singleton plan that retains a scoped component. Shorter-lived components may depend on longer-lived components, so `per_resolution -> scoped` and `per_resolution -> singleton` are valid.
+Verification also reports a singleton plan that retains a scoped component created by the container.
+A singleton may retain a caller-supplied `instance=`. Shorter-lived components may depend on longer-lived
+components, so `per_resolution -> scoped` and `per_resolution -> singleton` are valid.
 
 These analysis-only checks happen before user activation and cover constructors, factories, decorators, collections, component edges
 selected by argument policies, pre-configuration dependencies, and supplied scope slots. A singleton therefore cannot
@@ -123,6 +154,5 @@ context-manager cleanup follows that frozen decision:
 Closing attempts every finalizer in reverse acquisition order. If several fail, cleanup continues and the failures are
 raised as an `ExceptionGroup` in finalization order. Closed scopes reject resolution, provision, and child-scope
 creation with `ScopeClosedError`.
-
 
 Managed provider acquisitions preserve registration lifespans: scoped values close at block exit, per-resolution values share during initial acquisition, and singleton values retain their declaring owner. A singleton consumer may retain a managed handle for scoped resources; internal captive dependencies remain invalid. See [managed resource providers](advanced/special-dependency-types.md#managed-resource-providers).

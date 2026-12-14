@@ -50,6 +50,26 @@ def _component_lifespan(lifespan: _Lifespan) -> Lifespan:
     return lifespan.name
 
 
+def _registration_lifespan(lifespan: _Lifespan, *, is_instance: bool) -> _Lifespan:
+    if is_instance and lifespan != _Lifespan.singleton:
+        return _Lifespan.scoped
+    return lifespan
+
+
+def _append_unique_tags(tags: tuple[Tag, ...], additions: Iterable[Tag]) -> tuple[Tag, ...]:
+    seen = {(tag.name, tag.value) for tag in tags}
+    added = []
+    for tag in additions:
+        pair = (tag.name, tag.value)
+        if pair not in seen:
+            seen.add(pair)
+            added.append(tag)
+    if not tags and type(additions) is tuple and len(added) == len(additions):
+        # Keep the supplied tuple visible to registration callbacks.
+        return tuple(additions)
+    return (*tags, *added) if added else tags
+
+
 @dataclass(slots=True, eq=False)
 class _Registration:
     id: str
@@ -69,15 +89,18 @@ class _Registration:
         dependency_config: DependencyConfig | None,
         lifespan: _Lifespan,
         tags: Iterable[Tag] | None,
+        add_tags: Iterable[Tag] | None = None,
     ) -> None:
+        updated_tags = self.tags if add_tags is None else _append_unique_tags(self.tags, add_tags)
         if dependency_config is not None:
             self.dependencies = _patch_dependencies(self.implementation, self.dependencies, dependency_config)
-        self.lifespan = lifespan
+        self.lifespan = _registration_lifespan(lifespan, is_instance=self.is_instance)
         if tags is not None:
             merged_tags = {tag.name: tag for tag in self.tags}
             for tag in tags:
                 merged_tags[tag.name] = tag
-            self.tags = tuple(merged_tags.values())
+            updated_tags = tuple(merged_tags.values())
+        self.tags = updated_tags
 
 
 def _registration_activation(registration: _Registration) -> ComponentActivation:
@@ -110,10 +133,9 @@ class _RegistrationStore:
     ) -> _Registration:
         implementation = service_type
         activator_class: type[Activator] = FactoryActivator
-        if instance is not None:
+        is_instance = instance is not None
+        if is_instance:
             implementation = constant(instance)
-            if lifespan != _Lifespan.singleton:
-                lifespan = _Lifespan.scoped
         elif factory is not None:
             implementation = factory
             activator_class = _classify_factory(factory)
@@ -125,15 +147,15 @@ class _RegistrationStore:
             declared_service_type=service_type,
             implementation=implementation,
             activator_class=activator_class,
-            lifespan=lifespan,
+            lifespan=_registration_lifespan(lifespan, is_instance=is_instance),
             name=name,
-            tags=tuple(tags) if tags else (),
+            tags=_append_unique_tags((), tags) if tags is not None else (),
             dependencies=_set_up_dependencies(
                 implementation, _dependency_config_to_subdependencies(dependency_config or {})
             ),
-            is_instance=instance is not None,
+            is_instance=is_instance,
         )
-        if implementation_type is not None and instance is None and factory is None:
+        if implementation_type is not None and not is_instance and factory is None:
             self.index_implementation(registration)
         else:
             self.prepend(service_type, registration)
