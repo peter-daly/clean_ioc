@@ -2,6 +2,16 @@ Unreleased
 ----------
 
 
+2.3.1
+-----
+
+    FastAPI startup validation now checks ``Resolve`` dependencies on HTTP
+    and WebSocket routes in included and nested routers, including dependencies
+    passed to ``include_router()``. Missing services and unmatched component
+    filters raise ``FastAPIIntegrationError`` with the full route path and
+    requested service.
+
+
 2.3.0
 -----
 

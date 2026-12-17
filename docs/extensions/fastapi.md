@@ -250,10 +250,12 @@ Use the same composition factory in CI and production:
    and registered application policies. Reject invalid or incomplete results.
 2. In production, a fresh builder’s `build()` emits execution and discovery. It still fails for impossible binding,
    and runtime ownership, cleanup and async guards remain active. It does not run policy checks.
-3. During ASGI startup, `install_fastapi` verifies that every route-level `Resolve` service and filter exists in the
-   frozen container.
+3. During ASGI lifespan startup, `install_fastapi` checks each `Resolve` service and component filter against the
+   frozen container. This covers HTTP and WebSocket routes, including nested routers and dependencies passed to
+   `include_router()`.
 
-Every `Resolve` dependency records its requested service type and component filter. Before FastAPI starts accepting traffic, the integration checks those requests against the frozen container.
+Configure the ASGI server to enforce lifespan startup so that a validation failure stops the server from accepting
+traffic. With Uvicorn, use `--lifespan on`. In tests, enter `TestClient(app)` as a context manager to run startup.
 
 ```python
 import clean_ioc.component_filters as cf
@@ -264,7 +266,8 @@ async def primary(service: Service = Resolve(Service, filter=cf.with_name("prima
     return service
 ```
 
-If the `primary` component does not exist, application startup raises `FastAPIIntegrationError` with the route and missing service. The first request is not used as validation.
+If the `primary` component does not exist, startup raises `FastAPIIntegrationError` with the HTTP method or
+`WEBSOCKET`, the full path including router prefixes, and the missing service.
 
 FastAPI also performs early validation: it builds its native dependency model while routes are registered and validates
 the parameter declarations it owns. The distinction is scope. FastAPI validates the HTTP dependency tree; Clean IoC’s separate analysis

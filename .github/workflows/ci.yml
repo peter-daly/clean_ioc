@@ -63,6 +63,10 @@ jobs:
         include:
           - label: minimum (0.121.0)
             requirement: fastapi==0.121.0
+          - label: nested routers (0.137.0)
+            requirement: fastapi==0.137.0
+          - label: route context iterator (0.137.2)
+            requirement: fastapi==0.137.2
           - label: latest
             requirement: fastapi<1
 
@@ -84,7 +88,8 @@ jobs:
           uv pip install --upgrade "${{ matrix.requirement }}"
 
       - name: Run FastAPI integration tests
-        run: uv run pytest -q tests/ext/fast_api
+        # Keep the FastAPI version selected above instead of restoring the lockfile version.
+        run: uv run --no-sync python -m pytest -q tests/ext/fast_api
 
   check-version:
     name: Check version against tags

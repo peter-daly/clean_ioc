@@ -3,7 +3,7 @@ from typing import assert_type
 from uuid import uuid4
 
 import pytest
-from fastapi import FastAPI, Request, WebSocket
+from fastapi import APIRouter, Depends, FastAPI, Request, WebSocket
 from fastapi.responses import StreamingResponse
 from fastapi.testclient import TestClient
 
@@ -392,24 +392,101 @@ def test_install_fastapi_wraps_custom_app_lifespan_and_closes_singletons():
     assert events == ["app-started", "singleton-created", "app-stopped", "singleton-closed"]
 
 
-def test_install_fastapi_rejects_unresolvable_route_filter_at_startup():
+@pytest.mark.parametrize("layout", ["direct", "included", "nested"])
+def test_install_fastapi_rejects_unresolvable_route_filter_at_startup(layout):
     class Service:
         pass
 
     builder = ContainerBuilder()
-    builder.register(Service, name="available")
-    container = builder.build()
-
+    builder.register(Service)
     app = FastAPI()
-    install_fastapi(app, container)
+    install_fastapi(app, builder.build())
 
-    @app.get("/missing")
     async def missing(service: Service = Resolve(Service, filter=cf.with_name("missing"))):
         return service
 
-    with pytest.raises(FastAPIIntegrationError, match=r"GET /missing.*Service"):
+    if layout == "direct":
+        app.add_api_route("/api/orders/missing", missing)
+    else:
+        router = APIRouter()
+        router.add_api_route("/missing", missing)
+        if layout == "nested":
+            parent = APIRouter()
+            parent.include_router(router, prefix="/orders")
+            app.include_router(parent, prefix="/api")
+        else:
+            app.include_router(router, prefix="/api/orders")
+
+    with pytest.raises(FastAPIIntegrationError, match=r"GET /api/orders/missing: .*Service"):
         with TestClient(app):
             pass
+
+
+def test_install_fastapi_validates_dependencies_supplied_when_including_a_router():
+    class Service:
+        pass
+
+    async def require_service(service: Service = Resolve(Service)):
+        return service
+
+    router = APIRouter()
+
+    @router.get("/orders")
+    async def orders():
+        return []
+
+    app = FastAPI()
+    app.include_router(router, prefix="/api", dependencies=[Depends(require_service)])
+    install_fastapi(app, ContainerBuilder().build())
+
+    with pytest.raises(FastAPIIntegrationError, match=r"GET /api/orders: .*Service"):
+        with TestClient(app):
+            pass
+
+
+def test_install_fastapi_validates_nested_websocket_dependencies_at_startup():
+    class Service:
+        pass
+
+    router = APIRouter()
+
+    @router.websocket("/socket")
+    async def socket(websocket: WebSocket, service: Service = Resolve(Service)):
+        await websocket.accept()
+
+    parent = APIRouter()
+    parent.include_router(router, prefix="/orders")
+    app = FastAPI()
+    app.include_router(parent, prefix="/api")
+    install_fastapi(app, ContainerBuilder().build())
+
+    with pytest.raises(FastAPIIntegrationError, match=r"WEBSOCKET /api/orders/socket: .*Service"):
+        with TestClient(app):
+            pass
+
+
+def test_included_route_resolves_a_named_service_during_a_request():
+    class Service:
+        pass
+
+    primary = Service()
+    builder = ContainerBuilder()
+    builder.register(Service, name="primary", instance=primary)
+    router = APIRouter()
+
+    @router.get("/orders")
+    async def orders(service: Service = Resolve(Service, filter=cf.with_name("primary"))):
+        return {"primary": service is primary}
+
+    app = FastAPI()
+    app.include_router(router, prefix="/api")
+    install_fastapi(app, builder.build())
+
+    with TestClient(app) as client:
+        response = client.get("/api/orders")
+
+    assert response.status_code == 200
+    assert response.json() == {"primary": True}
 
 
 def test_install_fastapi_cannot_be_applied_twice():

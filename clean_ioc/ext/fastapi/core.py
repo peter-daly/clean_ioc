@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Annotated, Any, AsyncGenerator, TypeVar, cast
 
@@ -16,7 +17,7 @@ from clean_ioc.ext.asgi import (
     Send,
     get_scope,
 )
-from fastapi import Depends, FastAPI, Request, WebSocket, params
+from fastapi import Depends, FastAPI, Request, WebSocket, params, routing
 
 TService = TypeVar("TService")
 
@@ -35,8 +36,25 @@ class _ResolveRequest:
     filter: ComponentFilter
 
 
-def _route_resolve_requests(app: FastAPI):
+def _route_contexts(app: FastAPI) -> Iterator[object]:
+    iter_contexts = getattr(routing, "iter_route_contexts", None)
+    if iter_contexts is not None:
+        yield from iter_contexts(app.routes)
+        return
+
+    # FastAPI 0.137.0 and 0.137.1 expose contexts on included routers. Earlier versions flatten routes.
     for route in app.routes:
+        contexts = getattr(route, "effective_route_contexts", None)
+        if contexts is None:
+            yield route
+        else:
+            yield from contexts()
+
+
+def _route_resolve_requests(app: FastAPI):
+    for context in _route_contexts(app):
+        # Included WebSockets carry the prefixed path and merged dependencies on the wrapped route.
+        route = getattr(context, "starlette_route", None) or context
         dependant = getattr(route, "dependant", None)
         if dependant is None:
             continue
